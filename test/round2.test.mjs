@@ -24,9 +24,9 @@ const previewHandler = () => server().slice(server().indexOf('def _zone_preview'
 
 test('按钮形状：不再用胶囊（999px），统一为 7px 圆角', () => {
 	const src = client();
-	// 只允许 Tag 组件保留 999px（它是小标签，本来就该是胶囊）
+	// 只允许两处小标签用 999px 胶囊：dshec_Tag 组件、非考题字段关键词的标签 span
 	const capsuleUses = (src.match(/999px/g) || []).length;
-	assert.equal(capsuleUses, 1, '除 Tag 外不应再有胶囊按钮，实际 999px 出现 ' + capsuleUses + ' 次');
+	assert.equal(capsuleUses, 2, '除两处小标签外不应再有胶囊按钮，实际 999px 出现 ' + capsuleUses + ' 次');
 
 	// 基准：dshec_Btn 的 6px 14px + 7px + 13px
 	assert.match(src, /padding: '6px 14px',[\s\S]{0,120}borderRadius: '7px'/, '按钮基准样式应保留');

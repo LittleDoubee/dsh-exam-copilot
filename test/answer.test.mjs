@@ -103,6 +103,49 @@ test('选项数消解 T/F 歧义：返回值保持一致，避免上下游分叉
 	assert.equal(r4.kind, ANSWER_KIND.BOOL);
 });
 
+// 复现 bug：3 个选项（A/B/C）时模型答案是 "N"，旧实现把 "N" 当成
+// FALSE_FORMS 里的"否"，整题被误判成判断题的"假"→letters 映射成第2个选项（B）
+// →点错选项。"N"/"Y"/"1"/"0" 这类弱判断词，含义不如 "T"/"F"/"对"/"错" 确定，
+// 只在**明确知道** optionCount >= 3（不是标准判断题结构）时才不采信；
+// optionCount 未传/未知时没有证据表明"不是判断题"，继续采信（见下面
+// "裸答案"场景），避免破坏既有的"裸 T/F 都要认"行为。
+test('弱判断词（N/Y/1/0）：optionCount 明确 >=3 时不采信，避免把选项字母异常值误判为判断题', () => {
+	// 核心复现场景：3 个选项 + 答案 "N" —— 不该判 BOOL
+	const r3 = parseAnswer('N', { optionCount: 3 });
+	assert.notEqual(r3.kind, ANSWER_KIND.BOOL, 'N 在 3 选项场景下不应被判为判断题');
+	// N 本身超出 A-H 范围，也不会被 extractLetters 收编成选项字母，
+	// 所以最终应该落到文本兜底——交给上层转人工，而不是悄悄点错选项。
+	assert.equal(r3.kind, ANSWER_KIND.TEXT);
+
+	// 未传 optionCount（裸答案，如题库导入时不一定知道选项数）：
+	// 没有证据表明不是判断题，继续采信——与"裸 T/F 都要认"一致。
+	const rUnknown = parseAnswer('N');
+	assert.equal(rUnknown.kind, ANSWER_KIND.BOOL);
+	assert.equal(rUnknown.value, 'F');
+});
+
+test('弱判断词（N/Y/1/0）：选项数是 2 或未知时按判断题采信，不过度收紧', () => {
+	const r2n = parseAnswer('N', { optionCount: 2 });
+	assert.equal(r2n.kind, ANSWER_KIND.BOOL);
+	assert.equal(r2n.value, 'F');
+	const r2y = parseAnswer('Y', { optionCount: 2 });
+	assert.equal(r2y.kind, ANSWER_KIND.BOOL);
+	assert.equal(r2y.value, 'T');
+});
+
+test('强判断词（T/F/对/错）：不受 optionCount 影响，任何选项数都采信——与拆分前行为一致', () => {
+	for (const oc of [undefined, 2, 3, 4, 8]) {
+		assert.equal(normalizeBool('T', { optionCount: oc }), 'T', `optionCount=${oc}`);
+		assert.equal(normalizeBool('F', { optionCount: oc }), 'F', `optionCount=${oc}`);
+		assert.equal(normalizeBool('对', { optionCount: oc }), 'T', `optionCount=${oc}`);
+		assert.equal(normalizeBool('错', { optionCount: oc }), 'F', `optionCount=${oc}`);
+	}
+	// 弱判断词对照：只有明确 optionCount>=3 时才不采信；未传/2 都采信
+	assert.equal(normalizeBool('N', { optionCount: 2 }), 'F');
+	assert.equal(normalizeBool('N', { optionCount: 3 }), '');
+	assert.equal(normalizeBool('N'), 'F');
+});
+
 test('toAnswerString：兼容旧调用点，且不再丢非字母答案', () => {
 	assert.equal(toAnswerString('a'), 'A');
 	assert.equal(toAnswerString('ABD'), 'ABD');

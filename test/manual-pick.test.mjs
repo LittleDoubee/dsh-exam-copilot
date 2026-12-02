@@ -105,6 +105,7 @@ test('最后一题：只点选项，不点下一题', () => {
 		profile: { actions: {}, navigation: {} },
 		zoneMap: { next: { x: 0, y: 0, w: 10, h: 10 } },
 		_onLastQuestion: Runner.prototype._onLastQuestion,
+		_isMultiMode: Runner.prototype._isMultiMode,
 	};
 	const opt = { action: 'click_point', params: { x: 1, y: 1 } };
 	assert.deepEqual(Runner.prototype._navActions.call(self, [opt]), [opt]);

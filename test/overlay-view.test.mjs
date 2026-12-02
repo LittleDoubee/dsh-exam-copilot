@@ -188,3 +188,20 @@ test('排除区：边界外一行不能删；中心点判定不吃半个字', ()
 	assert.equal(dropRows(rows, outside).length, 1);
 	assert.equal(dropRows(rows, inside).length, 0);
 });
+
+/* ── 历史记录：待确认条目 ───────────────────────────── */
+
+test('方案C：历史里的待确认题带 needsReview 与原因，区别于已答题', () => {
+	const st = buildOverlayState({
+		run: 'running',
+		history: [
+			{ prog: [19, 100], answer: 'A', source: '模型', review: false },
+			{ prog: [20, 100], answer: null, source: '待确认', review: true, needsReview: true, reason: '题干序号19与位置20不符' },
+		],
+	});
+	assert.equal(st.history.length, 2);
+	assert.equal(st.history[0].needsReview, false, '正常题不应带待确认标记');
+	assert.equal(st.history[1].needsReview, true, '错配题必须带待确认标记');
+	assert.match(st.history[1].reason, /题干序号19与位置20不符/, '必须带上原因供用户判断');
+	assert.equal(st.history[1].answer, null, '待确认题没有答案');
+});

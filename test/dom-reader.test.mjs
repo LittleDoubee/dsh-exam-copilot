@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import crypto from 'node:crypto';
 
-import { findCdpTab, createDomReader, probeCdp } from '../lib/core/dom-reader.js';
+import { findCdpTab, createDomReader, createStructReader, probeCdp } from '../lib/core/dom-reader.js';
 
 /** 起一个假 CDP 服务：/json/list + WebSocket 求值。 */
 function startFakeCdp({ tabs, evalResult = '题干文本\nA. 甲\nB. 乙', failWs = false } = {}) {
@@ -171,6 +171,75 @@ test('domReader：端到端能从假 CDP 取出题目', async () => {
 		assert.match(q.stem, /人民币的货币符号/);
 		assert.equal(q.options.length, 4, '应取到 4 个选项');
 		assert.equal(q.source, 'dom');
+	} finally {
+		await srv.close();
+	}
+});
+
+test('createStructReader：把页面里的「下一题」按钮候选换算成屏幕坐标透传给 Runner', async () => {
+	// collectPage() 的返回被 JSON.stringify 后作为 CDP 求值结果回来，
+	// 所以这里给的就是那份 JSON 字符串本身。
+	const raw = {
+		url: 'https://exam.test/paper/1',
+		dpr: 2,
+		// 浏览器客户区左上角在屏幕上的位置：坐标换算必须加上它
+		origin: { x: 100, y: 50 },
+		navMax: 10,
+		controlGroups: [
+			{
+				name: 'q1',
+				type: 'radio',
+				groupLabel: '',
+				controls: ['A', 'B'].map((l, i) => ({
+					letter: l, label: l, checked: false, visible: true, covered: false,
+					rect: { x: 10, y: 100 + i * 30, w: 20, h: 20 },
+				})),
+			},
+		],
+		textGroups: [{
+			visible: true, rect: { x: 10, y: 20, w: 400, h: 60 },
+			stem: '这是题干文本',
+			items: [{ text: 'A. 甲', visible: true, rect: { x: 10, y: 100, w: 100, h: 20 } },
+				{ text: 'B. 乙', visible: true, rect: { x: 10, y: 130, w: 100, h: 20 } }],
+		}],
+		headings: [],
+		progressTexts: [],
+		nextButtonCandidates: [
+			{ text: '下一题', rect: { x: 300, y: 700, w: 100, h: 40 } },
+			{ text: '下一页', rect: { x: 300, y: 760, w: 100, h: 40 } },
+		],
+	};
+	const srv = await startFakeCdp({
+		tabs: [{ type: 'page', url: 'https://exam.test/paper/1', webSocketDebuggerUrl: 'PLACEHOLDER' }],
+		evalResult: JSON.stringify(raw),
+	});
+	try {
+		const reader = createStructReader({ candidates: [srv.base], log: () => {} });
+		const r = await reader();
+		assert.ok(r, '应取到读题结果');
+		assert.equal(r.nextButtonCandidates.length, 2);
+		// 中心点 (350,720) → 加 origin → 乘 dpr
+		assert.deepEqual(r.nextButtonCandidates[0], { text: '下一题', sx: (100 + 350) * 2, sy: (50 + 720) * 2 });
+		assert.deepEqual(r.nextButtonCandidates[1], { text: '下一页', sx: (100 + 350) * 2, sy: (50 + 780) * 2 });
+	} finally {
+		await srv.close();
+	}
+});
+
+test('createStructReader：页面没有按钮候选时给空数组而不是 undefined', async () => {
+	const raw = {
+		url: 'https://exam.test/a', dpr: 1, origin: { x: 0, y: 0 }, navMax: 0,
+		controlGroups: [], textGroups: [], headings: [], progressTexts: [],
+	};
+	const srv = await startFakeCdp({
+		tabs: [{ type: 'page', url: 'https://exam.test/a', webSocketDebuggerUrl: 'PLACEHOLDER' }],
+		evalResult: JSON.stringify(raw),
+	});
+	try {
+		const reader = createStructReader({ candidates: [srv.base], log: () => {} });
+		const r = await reader();
+		assert.ok(Array.isArray(r.nextButtonCandidates), '必须是数组，避免下游再做类型判断');
+		assert.equal(r.nextButtonCandidates.length, 0);
 	} finally {
 		await srv.close();
 	}

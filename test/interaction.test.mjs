@@ -219,7 +219,18 @@ function makeHarness() { // dsh-skip-func-length: 测试桩需一次性搭好 wi
 		else if (ep === 'screen.previewCached') value = { dataUrl: 'data:image/png;base64,AAA', w: 400, h: 150, path: '/tmp/x.png' };
 		else if (ep === 'zones.meta') value = { roles: ['question', 'options', 'progress', 'next'], required: ['question', 'options'] };
 		else if (ep === 'profiles.create') value = { id: 'new-1', name: body.payload?.name ?? 'x' };
-		else if (ep === 'run.state') value = { run: 'idle', active: false };
+		else if (ep === 'run.state')
+			value = {
+				run: 'idle',
+				active: false,
+				// 页面形态识别结果随运行状态下发；这里模拟"已识别的单页多题"
+				shape: { shape: '单页多题', signature: 'abc123', learned: true, text: '页面形态：单页多题 · 已学习' },
+				// 历史里带一条待确认题：面板必须能把它显示出来
+				history: [
+					{ prog: [19, 100], answer: 'A', source: '模型', review: false },
+					{ prog: [20, 100], answer: null, source: '待确认', review: true, needsReview: true, reason: '题干序号19与位置20不符' },
+				],
+			};
 		else if (ep === 'banks.list') value = { banks: [{ id: 'b1', name: '测试题库', count: 10 }], categories: {} };
 		else if (ep === 'banks.misses')
 			value = {
@@ -894,7 +905,7 @@ test('桌面模式下不显示 DOM 补救（不需要浏览器）', async () => 
 	assert.match(html, /不需要浏览器/, '应说明桌面不需要浏览器');
 });
 
-test('【真实渲染】区域页顺序：考试界面在下一题方式之前，文案已改', async () => {
+test('【真实渲染】区域页顺序：考试界面在答题页形态之前，文案已改', async () => {
 	// 改了文案和顺序，必须验证渲染顺序真的变了。
 	resetHooks();
 	const harness = makeHarness();
@@ -911,14 +922,54 @@ test('【真实渲染】区域页顺序：考试界面在下一题方式之前�
 	// 文案
 	assert.match(html, /考试界面/, '应为「考试界面」');
 	assert.ok(!/考试界面在哪/.test(html), '旧文案「考试界面在哪」应已替换');
-	assert.match(html, /下一题方式/, '应为「下一题方式」');
+	assert.match(html, /答题页形态/, '应为「答题页形态」');
 	assert.ok(!/页面怎么推进到下一题/.test(html), '旧文案应已替换');
+	assert.ok(!/下一题方式/.test(html), '旧标题「下一题方式」应已替换为「答题页形态」');
 
-	// 顺序：考试界面的位置必须早于下一题方式
+	// 两种形态的选项文案
+	assert.match(html, /单页单题/, '应有「单页单题」选项');
+	assert.match(html, /单页多题/, '应有「单页多题」选项');
+
+	// 顺序：考试界面的位置必须早于答题页形态
 	const iCh = html.indexOf('考试界面');
-	const iNav = html.indexOf('下一题方式');
+	const iNav = html.indexOf('答题页形态');
 	assert.ok(iCh > 0 && iNav > 0, '两个标题都要出现');
-	assert.ok(iCh < iNav, '考试界面必须排在下一题方式之前');
+	assert.ok(iCh < iNav, '考试界面必须排在答题页形态之前');
+});
+
+test('【真实渲染】运行页显示页面形态识别结果（只读一行）', async () => {
+	// 这一行让用户看到"程序认出了什么"，纯文本、不可交互。
+	// 数据来自 runState.shape（上面 fetch 桩已带），不新开通道。
+	resetHooks();
+	const harness = makeHarness();
+	const { Page } = harness;
+	await renderSettled(Page);
+
+	const clicks = collectClickables(Page());
+	clicks.find((c) => textOf(c.props) === '运行').props.onClick();
+	// 运行页挂载后会拉一次 run.state，等它落地
+	await renderSettled(Page);
+	const html = await renderSettled(Page);
+
+	assert.match(html, /页面形态：单页多题/, '应显示识别到的形态');
+	assert.match(html, /已学习/, '应显示配方是否命中');
+	// 只读：这一行不能是可点击控件，也不该出现编辑/删除配方库的入口
+	assert.ok(!/删除配方|编辑配方|管理配方/.test(html), '配方库不提供任何用户可操作入口');
+});
+
+test('P2-1：运行页必须渲染待确认题（不能只存在于数据层）', async () => {
+	resetHooks();
+	const harness = makeHarness();
+	const { Page } = harness;
+	await renderSettled(Page);
+
+	const clicks = collectClickables(Page());
+	clicks.find((c) => textOf(c.props) === '运行').props.onClick();
+	await renderSettled(Page);
+	const html = await renderSettled(Page);
+
+	assert.match(html, /待确认/, '运行页必须能看到「待确认」字样');
+	assert.match(html, /题干序号19与位置20不符/, '必须显示具体原因，供用户判断');
 });
 
 test('【真实渲染】区域页有全屏预览按钮（不再只有面板内预览）', async () => {

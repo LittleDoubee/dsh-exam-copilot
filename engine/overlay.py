@@ -585,6 +585,11 @@ class Overlay:
         for h in window:
             prog = h.get("prog")
             no = f"第 {prog[0]} 题" if isinstance(prog, (list, tuple)) and prog and prog[0] and prog[0] > 0 else "上一题"
+            # 题干序号不符而被跳过的题：显示为「待确认」，与已答（✓）/待复核（⚠）区分开
+            if h.get("needsReview"):
+                reason = h.get("reason") or "题干序号不符"
+                lines.append(f"⏸ {no}  待确认   {reason}")
+                continue
             mark = "⚠" if h.get("review") else "✓"
             tail = " · 待复核" if h.get("review") else ""
             lines.append(f"{mark} {no}  {h.get('answer') or '—'}   {h.get('source') or ''}{tail}")

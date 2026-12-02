@@ -4,10 +4,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+	NAV_MODES,
 	ZONE_SOURCES,
+	emptyProfile,
 	fromRelative,
 	mergeDetectedZones,
+	migrateNavigation,
 	migrateZones,
+	normalizeNavMode,
 	resolveZones,
 	toRelative,
 } from '../lib/core/zones.js';
@@ -37,6 +41,29 @@ test('resolveZones: 没有 rel 或没有窗口时保持旧坐标', () => {
 	assert.deepEqual(resolveZones(zones, WIN), zones);
 	const withRel = [{ ...zones[0], rel: { rx: 0.5, ry: 0.5, rw: 0.1, rh: 0.1 } }];
 	assert.equal(resolveZones(withRel, null)[0].x, 1);
+});
+
+test('normalizeNavMode：scroll 是历史值，与 multi 同义', () => {
+	assert.equal(normalizeNavMode('paged'), 'paged');
+	assert.equal(normalizeNavMode('multi'), 'multi');
+	assert.equal(normalizeNavMode('scroll'), 'multi', 'scroll 应迁移成 multi');
+	assert.equal(normalizeNavMode(''), 'paged', '空值按默认形态');
+	assert.equal(normalizeNavMode(undefined), 'paged');
+	assert.equal(normalizeNavMode('weird'), 'paged', '未知值按最保守的 paged');
+});
+
+test('migrateNavigation：老配置的 scroll 归一成 multi，其余字段保留', () => {
+	const out = migrateNavigation({ mode: 'scroll', scrollStepPx: 600 });
+	assert.equal(out.mode, 'multi');
+	assert.equal(out.scrollStepPx, 600, '其他字段不应丢失');
+	assert.equal(migrateNavigation({ mode: 'multi' }).mode, 'multi', '幂等');
+	assert.equal(migrateNavigation(undefined).mode, 'paged', '缺省按 paged');
+});
+
+test('emptyProfile 的 navigation 默认值是 paged，且取值在 NAV_MODES 内', () => {
+	const p = emptyProfile('t1');
+	assert.equal(p.navigation.mode, 'paged');
+	assert.ok(NAV_MODES.includes(p.navigation.mode), '默认值必须属于合法集合');
 });
 
 test('migrateZones: 补 source=legacy 与 rel，且幂等、不改入参', () => {

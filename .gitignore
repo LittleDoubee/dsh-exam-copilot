@@ -2,6 +2,10 @@
 .private/
 .testdata/
 
+# 多智能体协作产物（团队计划、成员状态、任务记录）
+.agent-teams/
+TEAMRULES.md
+
 # 运行期 / 调试产物
 *.log
 engine/_*.png
