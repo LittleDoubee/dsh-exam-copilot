@@ -29,6 +29,73 @@ NOISE_PREFIX = ("DSH", "Esc")
 
 Q_TYPES = ("单选题", "多选题", "判断题", "案例分析题")
 
+# 句子完结标点：题干以它们收尾即表示"这题问完了"。
+#
+# 不含冒号：中文冒号是**引出**不是收束，「根据以下材料：」「下列说法中：」这类
+# 引导句后面才是真正的问句。把冒号当完结点会把问句切进 tail、题干只剩引导句——
+# 而题干被截断比多留一截粘连危险得多（前者是题目残缺，后者只是命中率下降）。
+#
+# 含半角句点：与全角「。」同义，都是句子收束。只检查分段末字符，因此小数（3.14）、
+# 版本号（1.0）这类内部含点的写法不会被误判；英文缩写以点收尾的情况在考题里罕见，
+# 且即便误判也只是把尾部一段切进 tail，不影响题干主体。
+COMPLETION_PUNCT = "？?。."
+
+
+def split_stem_at_sentence_end(segments):
+    """把题干「已完结」之后粘连的文本切出来。
+
+    返回 ``(head, tail)``：head 是题干，tail 是被切出的粘连文本。
+    没有可切内容时返回 ``(原样拼接, "")``。
+
+    输入是组成题干的**分段**（OCR 的每一行），而不是预拼好的字符串：
+    判据必须落在行边界上，因为"这一行以完结标点收尾"才是句子结束的凭据。
+    只看拼接后的字符串无法区分下面两种在字符层面同形的情况：
+
+        下列哪项正确？营业执照           ← ？之后是粘连的选项正文，要切
+        是否合规？这类问题的答案是什么     ← ？属于题干内部的引述，不能切
+
+    传字符串入参时退化为 no-op（整串原样返回）：单个字符串没有行边界，
+    任何按字符位置的切分都只能靠猜，而猜错的代价是题干被截断。
+    调用方应先按 OCR 行切好再传进来。
+
+    取**最后一处**以完结标点收尾、且其后确实有内容的分段：题干内部可能有多个
+    句号（"根据规定。下列哪项正确？"），取最早的那处会把后半句题干误当粘连文本切掉。
+
+    反向扫描时，命中"以完结标点收尾但后面没有内容"的分段不能立刻收工 ——
+    那只是"整段文字恰好以句号结束"，真正的切分点还在前面。例如
+
+        ['下列哪项正确？', '营业执照。']
+
+    最后一行自己就带句号，若在此处返回就永远看不到第一行才是题干结尾。
+
+    但继续往前找时还有一道闸：被切出的 tail 本身若含问号，说明它更像题干的
+    后续句而不是选项正文，此时不切 —— 避免把"根据规定。| 下列哪项？"这类
+    跨行长题干的后半句切掉。
+
+    被切出的 tail 由调用方保留（见 parse 的 _stem_tail），不丢弃 ——
+    它是选项正文或下一题内容，扔掉会让"题为什么没命中"变得无从追查。
+    """
+    if isinstance(segments, str):
+        segments = [segments]
+    segs = list(segments)
+
+    # 反向找最后一处"以完结标点收尾且其后有内容"的分段
+    for i in range(len(segs) - 1, -1, -1):
+        t = str(segs[i] or "").strip()
+        if not t:
+            continue
+        if t[-1] not in COMPLETION_PUNCT:
+            continue
+        tail = "".join(segs[i + 1:])
+        if not tail.strip():
+            # 后面没内容：这不是切分点，继续往前找真正的题干结尾
+            continue
+        # tail 自带问号 → 它像题干的后续句，不是粘连正文，不切
+        if any(ch in tail for ch in "？?"):
+            continue
+        return "".join(segs[: i + 1]), tail
+    return "".join(segs), ""
+
 
 def is_noise_text(t):
     if not t:
@@ -202,14 +269,18 @@ def parse(rows, ox=0, oy=0):
             dropped.append(item[1])
 
     if not seq:
-        stem = "".join(l["text"] for l in lines)
+        stem, _stem_tail = split_stem_at_sentence_end([l["text"] for l in lines])
         out = {"stem": stem.strip(), "opts": [], "prog": prog, "qtype": qtype}
+        if _stem_tail.strip():
+            out["_stem_tail"] = _stem_tail.strip()
         if dropped:
             out["_letter_gap"] = dropped
         return out
 
     first = seq[0][0]
-    stem = "".join(l["text"] for l in lines[:first])
+    # 题干 = 首个选项字母行之前的全部行。这些行里可能混着被同一识别区框进来的
+    # 选项正文（题干已以问号收尾，其后那截不属于题干），按行边界切掉。
+    stem, _stem_tail = split_stem_at_sentence_end([l["text"] for l in lines[:first]])
 
     # ---- 5. 归并选项（含多行续行）----
     opts = []
@@ -228,6 +299,8 @@ def parse(rows, ox=0, oy=0):
         })
 
     out = {"stem": stem.strip(), "opts": opts, "prog": prog, "qtype": qtype}
+    if _stem_tail.strip():
+        out["_stem_tail"] = _stem_tail.strip()
     if dropped:
         # 暴露「字母被跳过」这个事实。上层（完整性门禁）据此判为不完整，
         # 走滚动重读或转人工 —— 绝不能当成"题目就这么几个选项"继续作答。

@@ -10,7 +10,7 @@ import { validateSequence } from '../lib/core/actions.js';
 import { RUN_STATE, PAUSE_REASON } from '../lib/core/guardrails.js';
 import { PHASE } from '../lib/core/pipeline.js';
 import { Runner } from '../lib/core/runner.js';
-import { saneOrigin, toScreenPoint } from '../lib/core/web-extract.js';
+import { assessCandidateSanity, buildQuestion, saneOrigin, toScreenPoint } from '../lib/core/web-extract.js';
 
 /* ── 假引擎 ─────────────────────────────────────────────
  * 按脚本给出题目序列；记录每次 act 调用，供断言"点了什么"。 */
@@ -105,15 +105,37 @@ const QUESTION = {
 	],
 };
 
-/** 等运行停下来（暂停/停止/完成），或超时。 */
-async function settle(runner, timeoutMs = 4000) {
+/** 轮询等待运行进入终态（暂停/停止/完成）。
+ *
+ * 超时后**抛出**而不是静默返回当前状态：调用方随后断言的 `run === PAUSED`
+ * 在超时时会拿到 `running`，报出"预期 paused 实际 running"这种看不出根因的错；
+ * 而在 CPU 争用下真正的原因只是"还没跑完"。这里直接说明超时与最后状态，
+ * 断言本身的严格度不变（仍然要求到达终态），只是把失败原因说清楚。
+ *
+ * @param {object} runner
+ * @param {number} [timeoutMs] 上限；默认放宽到 10s，避免并发跑测试时因抢不到 CPU 而误判
+ */
+async function settle(runner, timeoutMs = 10000) {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
 		const st = runner.state.run;
 		if (st === RUN_STATE.PAUSED || st === RUN_STATE.STOPPED || st === RUN_STATE.DONE) return runner.state;
 		await new Promise((r) => setTimeout(r, 20));
 	}
-	return runner.state;
+	throw new Error(`等待运行进入终态超时（${timeoutMs}ms），最后状态：${runner.state.run}`);
+}
+
+/** 轮询等待任意条件成立；超时抛错并带上实际值，便于区分"真失败"与"没跑完"。
+ *
+ * 用于那些期望的不是"运行进终态"的场景（如等读题次数到上限）。
+ */
+async function waitUntil(pred, timeoutMs = 5000, describe = () => '') {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (pred()) return;
+		await new Promise((r) => setTimeout(r, 20));
+	}
+	throw new Error(`等待条件超时（${timeoutMs}ms）：${describe()}`);
 }
 
 /* ── 测试 ─────────────────────────────────────────────── */
@@ -1380,6 +1402,63 @@ test('A4：missingTextGroup 被消费，产生 warn 日志', async () => {
 	assert.ok(logs.some((m) => /没匹配到自己的正文组/.test(m)), `missingTextGroup 必须被消费并告警，实际：${JSON.stringify(logs)}`);
 });
 
+test('A4：uncheckedOrdinal 被消费，产生 warn 日志，但不改判定', async () => {
+	// 无编号题 = 序号校验整体失效，必须在日志里可见；
+	// 但它是"防线缺失"而不是"这题可疑"，所以不得标记 needsReview、不得跳过。
+	const logs = [];
+	const profile = makeProfile();
+	profile.navigation = { mode: 'multi' };
+	const qs = [
+		{ qtype: 'single', stem: '没有编号的题干一', questionKey: 'q1#a', opts: [{ letter: 'A', docY: 100, viewportY: 100 }] },
+		{ qtype: 'single', stem: '没有编号的题干二', questionKey: 'q2#b', opts: [{ letter: 'A', docY: 300, viewportY: 300 }] },
+	];
+	const read = {
+		metrics: { scrollY: 0, viewportWidth: 1000, viewportHeight: 800, scrollHeight: 20000 },
+		questions: qs,
+		skipped: 0, total: 2, missingTextGroup: 0,
+		uncheckedOrdinal: 2,
+	};
+	const runner = new Runner({
+		engine: fakeEngine({}).engine, solver: null, profile,
+		allQuestionsReader: async () => read,
+		log: (m) => logs.push(m),
+	});
+	runner.state.run = RUN_STATE.RUNNING;
+	const q = await runner._nextMultiQuestion();
+
+	assert.ok(
+		logs.some((m) => /读不到题号，未做序号校验/.test(m) && /2/.test(m)),
+		`uncheckedOrdinal 必须被消费并告警，实际：${JSON.stringify(logs)}`,
+	);
+	// 判定路径零变更
+	assert.equal(runner._multiQueue.length, 2, '不得因未校验而减少队列题目数');
+	assert.ok(!q.needsReview, '无编号只是无法校验，不是可疑，不得标 needsReview');
+});
+
+test('A4：uncheckedOrdinal 为 0 时不写告警（避免正常页面刷屏）', async () => {
+	const logs = [];
+	const profile = makeProfile();
+	profile.navigation = { mode: 'multi' };
+	const read = {
+		metrics: { scrollY: 0, viewportWidth: 1000, viewportHeight: 800, scrollHeight: 20000 },
+		questions: [{ qtype: 'single', stem: '1、有编号的题干', questionKey: 'q1#a', opts: [{ letter: 'A', docY: 100, viewportY: 100 }] }],
+		skipped: 0, total: 1, missingTextGroup: 0,
+		uncheckedOrdinal: 0,
+	};
+	const runner = new Runner({
+		engine: fakeEngine({}).engine, solver: null, profile,
+		allQuestionsReader: async () => read,
+		log: (m) => logs.push(m),
+	});
+	runner.state.run = RUN_STATE.RUNNING;
+	await runner._nextMultiQuestion();
+
+	assert.ok(
+		!logs.some((m) => /读不到题号/.test(m)),
+		`计数为 0 时不应告警，实际：${JSON.stringify(logs)}`,
+	);
+});
+
 test('B2：连续 3 次成功识别，配方库 hits 累加到 3', () => {
 	const profile = makeProfile();
 	profile.navigation = { mode: 'multi' };
@@ -2097,6 +2176,21 @@ function structReaderStub(firstResult, { scrollRetryResult } = {}) {
 	return { structReader: fn, calls };
 }
 
+/** 带读次数上限的结构化读题桩：到上限即请求停止，保证退化实现不会挂死测试。 */
+function cappedStructReader(runner, result, cap) {
+	const calls = { read: 0, scrollRetry: 0 };
+	const fn = async () => {
+		calls.read += 1;
+		if (calls.read >= cap) runner._stopRequested = true;
+		return result;
+	};
+	fn.scrollRetry = async () => {
+		calls.scrollRetry += 1;
+		return null;
+	};
+	return { structReader: fn, calls };
+}
+
 test('Runner: 零候选 → 滚动重试成功 → 直接返回结构化结果，不回退 OCR', async () => {
 	const { engine, calls: engineCalls } = fakeEngine({ questions: [QUESTION] });
 	const { structReader, calls } = structReaderStub(
@@ -2113,7 +2207,7 @@ test('Runner: 零候选 → 滚动重试成功 → 直接返回结构化结果�
 	assert.equal(calls.scrollRetry, 1, '零候选应触发一次滚动重试');
 	assert.equal(engineCalls.ocr, 0, '滚动重试成功不该回退 OCR');
 	assert.equal(q.stem, STRUCT_OK.question.stem);
-	assert.equal(q._review, false);
+	assert.equal(q.needsReview, false, '零候选滚动重试成功 → 不是待确认题');
 	assert.equal(q._complete, true);
 });
 
@@ -2195,14 +2289,147 @@ test('Runner: allowScroll=false 时零候选不触发滚动重试，直接回退
 	assert.ok(engineCalls.ocr >= 1, '应直接回退 OCR');
 });
 
-test('Runner: 多候选 → 不回退 OCR，降级为待复核候选继续作答', async () => {
-	const { engine, calls: engineCalls } = fakeEngine({ questions: [QUESTION] });
-	const multiResult = {
+/* ── B-13：多候选降级前的健全性检查 ──────────────────
+ * 单页单题（paged）时同一视口混着多个候选组（如"所属部门"3 项 + 真题 4 项），
+ * buildQuestion 取 visibleGroups[0] 只是位置猜测。若照旧把候选交给作答链路，
+ * 模型会基于错的选项集合给出越界答案（现场：3 项候选给了 "N"，被判成判断题误答 B）。
+ *
+ * 判据全部来自 buildQuestion 已算出的 hazards；可疑时不调模型、不点击，
+ * 标 needsReview/reviewReason 并转人工。
+ */
+
+/** 3 选项的"所属部门"字段组：排在真题组前面，最容易被当成当前题。 */
+function deptGroup3() {
+	const labels = ['A.研发部', 'B.市场部', 'C.财务部'];
+	return {
+		name: 'dept',
+		type: 'radio',
+		groupLabel: '所属部门（请选择）',
+		controls: labels.map((label, i) => ({
+			letter: 'ABCD'[i],
+			label,
+			visible: true,
+			covered: false,
+			rect: { x: 100, y: 300 + i * 30, w: 200, h: 24 },
+		})),
+	};
+}
+
+/** 4 选项的真题组：真正的当前题。 */
+function realGroup4() {
+	const labels = ['A. 甲说法正确', 'B. 乙说法正确', 'C. 丙说法正确', 'D. 丁说法正确'];
+	return {
+		name: 'q7',
+		type: 'radio',
+		groupLabel: '',
+		controls: labels.map((label, i) => ({
+			letter: 'ABCD'[i],
+			label,
+			visible: true,
+			covered: false,
+			rect: { x: 100, y: 600 + i * 30, w: 400, h: 24 },
+		})),
+	};
+}
+
+/** B-13 复现夹具的原始采集结果（关键词表为空 → 部门组不会被语义过滤掉）。 */
+function b13Raw() {
+	return {
+		dpr: 1,
+		navMax: 10,
+		scrollY: 0,
+		controlGroups: [deptGroup3(), realGroup4()],
+		textGroups: [
+			{
+				visible: true,
+				rect: { x: 100, y: 200, w: 600, h: 24 },
+				stem: '7、关于劳动合同中部门调岗的说法，下列哪一项是正确的？',
+				items: ['A', 'B', 'C', 'D'].map((l, i) => ({
+					text: `${l}. 第${i + 1}个说法`,
+					visible: true,
+					rect: { x: 100, y: 600 + i * 30, w: 400, h: 24 },
+				})),
+			},
+		],
+		headings: [],
+		progressTexts: [],
+	};
+}
+
+/** 形态健全的多候选结果：两个候选组项数一致、选项/控件/题干都完整。 */
+function healthyMultiResult() {
+	return {
 		ok: false,
 		reasons: ['可见选项控件组有 2 个，无法确定当前题'],
+		hazards: [],
 		suggestScroll: 'multi',
-		question: STRUCT_OK.question,
+		question: {
+			...STRUCT_OK.question,
+			stem: '形态健全的多候选题干',
+			opts: [
+				{ letter: 'A', text: '甲', click: { x: 10, y: 10 } },
+				{ letter: 'B', text: '乙', click: { x: 10, y: 40 } },
+				{ letter: 'C', text: '丙', click: { x: 10, y: 70 } },
+			],
+		},
 	};
+}
+
+test('B-13 判据：部门 A/B/C + 真题 A/B/C/D 判为可疑，3/4/2 项的完整题不误拦', () => {
+	const out = buildQuestion(b13Raw(), []);
+	assert.equal(out.suggestScroll, 'multi', '夹具前提：两个可见候选组');
+	const sanity = assessCandidateSanity(out);
+	assert.equal(sanity.suspect, true, `B-13 现场形态必须判为可疑，实际 codes=${JSON.stringify(sanity.codes)}`);
+	assert.match(sanity.reason, /项数不一致/);
+
+	// 不误拦：3 选项 / 4 选项 / 2 项判断题都必须是"形态健全"
+	const mk = (letters, labels) => ({
+		name: 'q1',
+		type: letters.length === 2 ? 'radio' : 'radio',
+		groupLabel: '',
+		controls: letters.map((l, i) => ({
+			letter: l,
+			label: labels ? labels[i] : `${l}. 这是一个足够长的正式选项陈述句`,
+			visible: true,
+			covered: false,
+			rect: { x: 10, y: 100 + i * 30, w: 300, h: 24 },
+		})),
+	});
+	const rawFor = (group, n) => ({
+		dpr: 1,
+		navMax: n,
+		scrollY: 0,
+		controlGroups: [group],
+		textGroups: [
+			{
+				visible: true,
+				rect: { x: 10, y: 40, w: 600, h: 24 },
+				stem: '1、这是一道用于验证健全性检查不会误拦的正常题干',
+				items: group.controls.map((c, i) => ({
+					text: `${c.letter}. 选项${i + 1}`,
+					visible: true,
+					rect: { x: 10, y: 100 + i * 30, w: 300, h: 24 },
+				})),
+			},
+		],
+		headings: [],
+		progressTexts: [],
+	});
+
+	for (const [letters, labels, name] of [
+		[['A', 'B', 'C'], null, '3 选项题'],
+		[['A', 'B', 'C', 'D'], null, '4 选项题'],
+		[['A', 'B'], ['A. 正确', 'B. 错误'], '2 项判断题'],
+	]) {
+		const r = buildQuestion(rawFor(mk(letters, labels), letters.length), []);
+		const s = assessCandidateSanity(r);
+		assert.equal(s.suspect, false, `${name} 不应被拦，实际 codes=${JSON.stringify(s.codes)}`);
+	}
+});
+
+test('Runner: 多候选但形态健全 → 不回退 OCR，照旧降级作答（needsReview=false）', async () => {
+	const { engine, calls: engineCalls } = fakeEngine({ questions: [QUESTION] });
+	const multiResult = healthyMultiResult();
 	const { structReader, calls } = structReaderStub(multiResult);
 	const profile = makeProfile();
 	profile.channel = 'web';
@@ -2212,13 +2439,13 @@ test('Runner: 多候选 → 不回退 OCR，降级为待复核候选继续作答
 
 	assert.equal(calls.scrollRetry, 0, '多候选不该走滚动重试（视口里本来就混了多个候选）');
 	assert.equal(engineCalls.ocr, 0, '多候选不该整体回退 OCR');
-	assert.equal(q._review, true, '应打上待复核标记');
+	assert.equal(q.needsReview, false, '形态健全的候选应继续自动作答');
 	assert.equal(q._complete, true, '标记为 complete——继续自动作答，不暂停流程');
 	assert.deepEqual(q._incompleteReasons, multiResult.reasons);
-	assert.equal(q.stem, STRUCT_OK.question.stem, '应直接采用已有候选（位置优先取到的那个）');
+	assert.equal(q.stem, multiResult.question.stem, '应直接采用已有候选（位置优先取到的那个）');
 });
 
-test('Runner: 结构化读题成功时 _review 为 false', async () => {
+test('Runner: 结构化读题成功时 needsReview 为 false', async () => {
 	const { engine } = fakeEngine({ questions: [QUESTION] });
 	const { structReader } = structReaderStub(STRUCT_OK);
 	const profile = makeProfile();
@@ -2227,10 +2454,96 @@ test('Runner: 结构化读题成功时 _review 为 false', async () => {
 
 	const q = await runner._parse();
 
-	assert.equal(q._review, false);
+	assert.equal(q.needsReview, false);
 	assert.equal(q._complete, true);
 });
 
+test('B-13：paged 下可疑候选不调模型、不点击，转人工暂停（reads 有界）', async () => {
+	const { engine, calls: engineCalls } = fakeEngine({ questions: [QUESTION] });
+	const out = buildQuestion(b13Raw(), []);
+	const multiResult = {
+		ok: false,
+		reasons: out.reasons,
+		hazards: out.hazards,
+		suggestScroll: 'multi',
+		question: out.question,
+	};
+	const solverCalls = { n: 0 };
+	const solver = {
+		abortAll: () => 0,
+		async solve() {
+			solverCalls.n += 1;
+			return { ok: true, answer: 'N', confidence: 0.9, source: 'model', totalTokens: 5 };
+		},
+	};
+	const profile = makeProfile();
+	profile.channel = 'web';
+	profile.actions = { nextRole: 'next', clickIntervalMs: 5, allowScroll: false };
+	const runner = new Runner({ engine, solver, profile, log: () => {} });
+	// 读题次数封顶：即使实现退化成"跳过式空转"，用例也会在 12 次后自己停下，
+	// 不会真的无限循环（否则测试进程永远不退出）。
+	const stub = cappedStructReader(runner, multiResult, 12);
+	runner.structReader = stub.structReader;
+
+	await runner.start();
+	await settle(runner, 2000);
+
+	// 先断言读题次数：跳过式实现（不暂停）会在这里先炸，报出空转的真实次数
+	assert.ok(stub.calls.read <= 3, `paged 下必须立刻停止重读，实际 reads=${stub.calls.read}`);
+	assert.equal(solverCalls.n, 0, `形态可疑时不得调用模型，实际调用 ${solverCalls.n} 次`);
+	assert.equal(engineCalls.act.length, 0, '形态可疑时不得产生任何点击动作');
+	assert.equal(runner.state.run, RUN_STATE.PAUSED, `可疑候选必须暂停转人工，实际 run=${runner.state.run}`);
+	// 引擎侧动作非 0（急停）：证明走的是"暂停"这条真实链路，而不是原地空转。
+	// 注意这里刻意不是点击动作——形态可疑时按设计不点击任何东西。
+	assert.ok(engineCalls.panic >= 1, '暂停链路必须真的停下引擎，不能是空转');
+	// 待确认的题必须在历史里留痕，否则用户看到的就是"这题凭空消失"
+	assert.ok(
+		runner._historyView().some((h) => h.needsReview),
+		`待确认题必须出现在历史里，实际 ${JSON.stringify(runner._historyView())}`,
+	);
+	assert.equal(
+		runner.state.pauseReason,
+		PAUSE_REASON.UNKNOWN_QUESTION,
+		`应复用既有"无法确定答案"暂停原因，实际 ${runner.state.pauseReason}`,
+	);
+	await runner.stop();
+});
+
+test('B-13 反证：可疑分支若改成「标记后跳过」（不暂停），paged 会越过 reads 上限且零副作用', async () => {
+	// 锁住"为什么必须暂停而不是跳过"：pipeline 的 reviewSkip 分支直接回 CAPTURE，
+	// 不经过 DECIDE，因此不产生任何翻页/点击；paged 下页面不动，下一轮读到同一个
+	// 可疑候选 → 无限空转（reads 无界、acts 恒为 0）。
+	// 这里把 _resolve 换成"跳过式"实现来反证：上一条用例的 reads≤3 断言必须失败。
+	const out = buildQuestion(b13Raw(), []);
+	const multiResult = {
+		ok: false,
+		reasons: out.reasons,
+		hazards: out.hazards,
+		suggestScroll: 'multi',
+		question: out.question,
+	};
+	const { engine, calls: engineCalls } = fakeEngine({ questions: [QUESTION] });
+	const profile = makeProfile();
+	profile.channel = 'web';
+	profile.actions = { nextRole: 'next', clickIntervalMs: 5, allowScroll: false };
+	const runner = new Runner({ engine, solver: null, profile, log: () => {} });
+	const stub = cappedStructReader(runner, multiResult, 12);
+	runner.structReader = stub.structReader;
+	// 模拟"标 needsReview 后走 reviewSkip 跳过"
+	runner._resolve = async () => ({ answer: null, source: 'needs-review', reviewSkip: true, reason: 'x' });
+
+	await runner.start();
+	// 这条用例期望"空转直到读题达上限"，不是"进入终态"：跳过式实现不会自己停，
+	// 由 cappedStructReader 在第 12 次读题时请求停止。所以等的是读次数，不是终态。
+	await waitUntil(() => stub.calls.read >= 12, 5000, () => `读题次数只到 ${stub.calls.read}`);
+
+	assert.ok(
+		stub.calls.read > 3,
+		`跳过式实现必然越过 reads≤3（实际 ${stub.calls.read}）；该断言成立即证明上一条用例有鉴别力`,
+	);
+	assert.equal(engineCalls.act.length, 0, '跳过式实现不产生任何点击，页面不会前进');
+	await runner.stop();
+});
 
 /* ── 「点开始立刻已结束」的回归─────
  * 用户按面板提示把「最多处理题数」填 0（0 表示不限），

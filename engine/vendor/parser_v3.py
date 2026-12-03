@@ -14,10 +14,25 @@ v3 策略：
 """
 import re
 
+# 题干断句判据与 v2 共用同一份实现：两条 OCR 路径（Windows / rapid）产出的题干
+# 必须同构，否则同一页面在两个引擎下的 stem 不同，题库命中率会随引擎漂移。
+# 依赖方向是 v3 → v2 单向：parser.py 只 import re，不引用本模块，无循环依赖。
+# 不在此另写一份判据 —— 两份实现必然各自演化，而这正是"两条路径不一致"的来源。
+#
+# COUNTDOWN / CLOCK_TEXT 同理复用 v2：真实考试系统的计时条文案远不止「倒计时」
+# 一种（「剩余时间 44:58」「44:58」等），只认其中一种就会把计时文字拼进题干，
+# 而题干带秒数意味着**每秒都在变**，题库标准化后永远对不上。
+from parser import (  # noqa: F401
+    CLOCK_TEXT,
+    COMPLETION_PUNCT,
+    COUNTDOWN,
+    split_stem_at_sentence_end,
+)
+
 LETTER_ONLY = re.compile(r'^[A-Fa-f]$')
 LETTER_HEAD = re.compile(r'^([A-Fa-f])(?:[\s.、．:：]+)?(\S.*)$')
 PROG = re.compile(r'(\d+)\s*/\s*(\d+)')
-COUNTDOWN = re.compile(r'倒\s*计\s*时')
+# COUNTDOWN / CLOCK_TEXT 从 parser 导入（见文件顶部 import），不在此重复定义。
 
 NOISE_EXACT = {"O×", "囗×", "口×", "×", "考试中", "上一题", "下一题"}
 NOISE_SUB = ("倒计时", "上一题", "下一题", "答题卡", "交卷", "提交", "考试中",
@@ -35,6 +50,10 @@ def is_noise_text(t):
     if any(k in t for k in NOISE_SUB):
         return True
     if any(t.startswith(p) for p in NOISE_PREFIX):
+        return True
+    # 纯计时文本（"剩余时间44:58" / "44:58"）：绝不能进题干。
+    # 即使上面几条锚点都没命中，也要拦住 —— 题干里带秒数就没有稳定指纹可言。
+    if CLOCK_TEXT.match(t.strip()):
         return True
     return False
 
@@ -140,8 +159,13 @@ def parse(rows, ox=0, oy=0):
         # 题干 = 未用作选项的段
         stem_parts = [o["text"] for (oidx, o) in other if oidx not in used]
         stem_parts.sort(key=lambda t: 0)
-        stem = "".join(stem_parts)
-        return {"stem": stem.strip(), "opts": opts, "prog": prog, "qtype": qtype}
+        # 题干 = 未用作选项的段。与 v2 同源的断句判据：题干已以完结标点收尾时，
+        # 其后粘连的正文不属于题干（RapidOCR 的段序不稳定，粘连段可能排在中间）。
+        stem, _stem_tail = split_stem_at_sentence_end(stem_parts)
+        out = {"stem": stem.strip(), "opts": opts, "prog": prog, "qtype": qtype}
+        if _stem_tail.strip():
+            out["_stem_tail"] = _stem_tail.strip()
+        return out
 
     # ---- 5b. 兼容 v2 形态：字母与文字同行 ----
     starts = []
@@ -158,11 +182,15 @@ def parse(rows, ox=0, oy=0):
             expect = chr(ord(expect) + 1)
 
     if not seq:
-        return {"stem": "".join(l["text"] for l in lines), "opts": [],
-                "prog": prog, "qtype": qtype}
+        stem, _stem_tail = split_stem_at_sentence_end([l["text"] for l in lines])
+        out = {"stem": stem.strip(), "opts": [], "prog": prog, "qtype": qtype}
+        if _stem_tail.strip():
+            out["_stem_tail"] = _stem_tail.strip()
+        return out
 
     first = seq[0][0]
-    stem = "".join(l["text"] for l in lines[:first])
+    # 题干 = 首个选项字母行之前的全部行；其中混入的选项正文按同一判据切出
+    stem, _stem_tail = split_stem_at_sentence_end([l["text"] for l in lines[:first]])
 
     opts = []
     for k, (idx, letter, extra) in enumerate(seq):
@@ -178,7 +206,10 @@ def parse(rows, ox=0, oy=0):
             "sy": oy + head["y"] + head["h"] // 2,
         })
 
-    return {"stem": stem.strip(), "opts": opts, "prog": prog, "qtype": qtype}
+    out = {"stem": stem.strip(), "opts": opts, "prog": prog, "qtype": qtype}
+    if _stem_tail.strip():
+        out["_stem_tail"] = _stem_tail.strip()
+    return out
 
 
 def find_next_button(rows, ox=0, oy=0, h=None):

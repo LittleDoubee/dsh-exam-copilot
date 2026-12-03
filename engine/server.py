@@ -395,15 +395,32 @@ def to_data_url(im, max_width=None):
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+def _log_stem_tail(parsed):
+    """记录题干末尾被断句判据切出的粘连文本；只读，不改变 parsed。
+
+    题干带着粘连正文时题库必然对不上，不打出这一截就无从判断"为什么没命中"。
+    截断到 40 字：tail 可能是整段选项正文，全量打印会刷屏。
+    """
+    if not isinstance(parsed, dict):
+        return
+    tail = str(parsed.get("_stem_tail") or "").strip()
+    if tail:
+        log(f"题干末尾切出粘连文本（{len(tail)} 字）：{tail[:40]}")
+
+
 def rows_to_parsed(rows, ox, oy, engine_used):
     """按 OCR 引擎选择解析器 —— 这一步不能混用（v2/v3 逻辑不同）。"""
     if engine_used == "rapid" and parser_v3 is not None:
         try:
-            return parser_v3.parse(rows, ox, oy)
+            parsed = parser_v3.parse(rows, ox, oy)
+            _log_stem_tail(parsed)
+            return parsed
         except Exception as e:
             log(f"parser_v3 失败，回落 v2: {e}")
     if P2 is not None:
-        return P2.parse(rows, ox, oy)
+        parsed = P2.parse(rows, ox, oy)
+        _log_stem_tail(parsed)
+        return parsed
     return {"stem": "", "opts": [], "prog": None, "qtype": ""}
 
 

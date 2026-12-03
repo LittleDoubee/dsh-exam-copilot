@@ -1,6 +1,6 @@
 {
   "name": "dsh-exam-copilot",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "DSH 考试助手：OCR 识别屏幕/浏览器中的试题，题库与模型双通道作答，支持人机协同与全自动操作。控制面板在 设置 → 考试助手。",
   "type": "module",
   "main": "./lib/index.js",

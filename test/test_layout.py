@@ -8,7 +8,9 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "engine"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "engine", "vendor"))
 import layout  # noqa: E402
+import parser as _parser_vendor  # noqa: E402
 
 
 def row(text, x, y, w=300, h=20):
@@ -118,6 +120,518 @@ class LowercaseGluedLetter(unittest.TestCase):
         z = [z for z in layout.detect(rows)["zones"] if z["role"] == "options"][0]
         self.assertLessEqual(z["y"], 467)
         self.assertGreaterEqual(z["y"] + z["h"], 750)
+
+
+# ── T-4：OCR 题干末尾粘连 ────────────────────────────────
+# 题干与选项被同一个识别区框住时，OCR 会把首个选项正文（或下一行内容）
+# 拼到题干末尾。题干本身以问号收尾，说明句子已经结束，其后的文本不属于题干。
+
+
+def _row(text, x, y, w=300, h=20):
+    return {"text": text, "x": x, "y": y, "w": w, "h": h}
+
+
+def _glued_page(stem_line, glue_line, opt_texts=("准印证", "法定代表人身份证明", "著作权授权证明", "空")):
+    """构造「题干 + 粘连行 + 四个选项」的 OCR 行序列。"""
+    rows = [
+        _row("剩余时间 32:43", 900, 10, 160),
+        _row(stem_line, 40, 110, 600),
+        _row(glue_line, 40, 140, 200),
+    ]
+    for i, t in enumerate(opt_texts):
+        rows.append(_row("%s. %s" % ("ABCD"[i], t), 60, 180 + i * 35))
+    return rows
+
+
+class StemSentenceEnd(unittest.TestCase):
+    """split_stem_at_sentence_end 的纯函数测试。"""
+
+    def test_split(self):
+        self.assertEqual(
+            _parser_vendor.split_stem_at_sentence_end(["下列哪项正确？", "营业执照"]),
+            ("下列哪项正确？", "营业执照"),
+        )
+
+    def test_no_split_when_tail_missing(self):
+        # 题干以标点结尾但后面没有内容 → 正常结尾，原样返回
+        self.assertEqual(
+            _parser_vendor.split_stem_at_sentence_end(["下列哪项正确？"]),
+            ("下列哪项正确？", ""),
+        )
+
+    def test_no_split_without_punct(self):
+        # 长题干自然跨行、末行不以完结标点收尾 → 不得切
+        self.assertEqual(
+            _parser_vendor.split_stem_at_sentence_end(["下列哪项正确，", "请选出答案"]),
+            ("下列哪项正确，请选出答案", ""),
+        )
+
+    def test_no_split_when_mid_punct(self):
+        # 题干中间有问号但末行无标点 → 不得切
+        self.assertEqual(
+            _parser_vendor.split_stem_at_sentence_end(["甲正确？乙正确", "并说明理由"]),
+            ("甲正确？乙正确并说明理由", ""),
+        )
+
+    def test_take_last_sentence_end(self):
+        # 题干内部另有句号时，必须取最后一处结束点，
+        # 否则会把后半句题干误当粘连文本切掉
+        self.assertEqual(
+            _parser_vendor.split_stem_at_sentence_end(["根据规定。下列哪项？", "营业执照"]),
+            ("根据规定。下列哪项？", "营业执照"),
+        )
+
+    def test_all_punct_kinds(self):
+        # 全角/半角问号、全角句号、半角句点都是句子收束。
+        # 冒号不在其中：它是引出，见 test_colon_lead_in_not_cut。
+        for p in ("？", "?", "。", "."):
+            head, tail = _parser_vendor.split_stem_at_sentence_end(["题干%s" % p, "粘连"])
+            self.assertEqual(head, "题干%s" % p, p)
+            self.assertEqual(tail, "粘连", p)
+
+    def test_colon_lead_in_not_cut(self):
+        # 中文冒号是引出不是收束：引导句 + 下一行问句时，问句必须留在题干里。
+        # 把问句切进 tail 会让题干只剩引导句 —— 题目残缺，比多留一截粘连更危险。
+        for colon in ("：", ":"):
+            segs = ["根据以下材料%s" % colon, "下列哪项正确？"]
+            head, tail = _parser_vendor.split_stem_at_sentence_end(segs)
+            self.assertEqual(tail, "", "冒号不得作为完结点（%s）" % colon)
+            self.assertIn("下列哪项正确？", head, "问句必须留在题干里")
+
+    def test_colon_lead_in_without_question_mark(self):
+        # 冒号后接的不是问句（英文题干常无问号）时也必须不切。
+        # 这一条不能用「tail 含问号就不切」那条附加规则兜底 ——
+        # 它检验的是「冒号本身不是完结标点」这个更根本的判据。
+        for colon in ("：", ":"):
+            segs = ["According%s" % colon, "Which one is correct"]
+            head, tail = _parser_vendor.split_stem_at_sentence_end(segs)
+            self.assertEqual(tail, "", "冒号后接非问句也不得切（%s）" % colon)
+            self.assertIn("Which one is correct", head)
+
+    def test_glued_line_ending_with_period(self):
+        # 粘连行本身以句号收尾时，真正的题干结尾在上一行。
+        # 反向扫描命中"带句号但后面没内容"的行时必须继续往前找，不能就此收工。
+        for period in ("。", "."):
+            segs = ["Q1. Which one is correct？", "GLUEDTEXT%s" % period]
+            head, tail = _parser_vendor.split_stem_at_sentence_end(segs)
+            self.assertEqual(head, "Q1. Which one is correct？", "全/半角句号都应收尾（%s）" % period)
+            self.assertEqual(tail, "GLUEDTEXT%s" % period)
+
+    def test_wrapped_stem_with_question_in_tail(self):
+        # 跨行长题干：前半句以句号收尾，后半句是问句，两者同属一道题。
+        # 若只看"某行以完结标点收尾且其后有内容"就切，会把后半句切进 tail，
+        # 题干只剩前半句条件 —— 题目残缺。tail 自带问号时不得切分。
+        for q in ("？", "?"):
+            segs = ["根据规定。", "下列哪项正确%s" % q]
+            head, tail = _parser_vendor.split_stem_at_sentence_end(segs)
+            self.assertEqual(tail, "", "tail 含问号时不得切分（%s）" % q)
+            self.assertIn("下列哪项正确%s" % q, head, "后半句问句必须留在题干里")
+
+    def test_accepts_plain_string(self):
+        self.assertEqual(
+            _parser_vendor.split_stem_at_sentence_end("题干？粘连"),
+            ("题干？粘连", ""),
+            "传入字符串时没有行边界可依，不得凭中间标点切分",
+        )
+
+
+class StemGlueRemoved(unittest.TestCase):
+    """parse() 端到端：题干末尾粘连被切出，且题不被跳过。"""
+
+    def test_glue_tail_cut_from_stem(self):
+        rows = _glued_page("9. 下列哪一项是开办印刷企业的前置条件？", "营业执照")
+        res = _parser_vendor.parse(rows)
+
+        self.assertEqual(res["stem"], "9. 下列哪一项是开办印刷企业的前置条件？")
+        self.assertNotIn("营业执照", res["stem"], "粘连内容不得留在题干里")
+        # 切出的部分必须保留，不能丢弃
+        self.assertEqual(res.get("_stem_tail"), "营业执照", "切出的文本必须保留可供追查")
+
+    def test_glue_tail_ending_with_period_cut(self):
+        # 粘连行自己以句号收尾：题干结尾在前一行，仍必须切。
+        # 这是既有用例的盲区 —— 它们的粘连行都不带句号。
+        for period in ("。", "."):
+            glue = "营业执照%s" % period
+            rows = _glued_page("9. 下列哪一项是开办印刷企业的前置条件？", glue)
+            res = _parser_vendor.parse(rows)
+            self.assertNotIn("营业执照", res["stem"], "粘连行带句号时也必须切（%s）" % period)
+            self.assertEqual(res["stem"], "9. 下列哪一项是开办印刷企业的前置条件？")
+            self.assertEqual(res.get("_stem_tail"), glue)
+
+    def test_colon_lead_in_e2e(self):
+        # 引导句以冒号结尾 + 问句在下一行：问句必须留在题干里
+        rows = [
+            _row(_CD_REAL, 900, 10, 160),
+            _row("9. 根据以下材料：", 40, 110, 600),
+            _row("下列哪一项说法是正确的？", 40, 140, 600),
+            _row("A. 准印证", 60, 180),
+            _row("B. 身份证明", 60, 215),
+            _row("C. 授权证明", 60, 250),
+            _row("D. 空", 60, 285),
+        ]
+        res = _parser_vendor.parse(rows)
+        self.assertIn("下列哪一项说法是正确的？", res["stem"], "冒号引导句后的问句不得被切走")
+        self.assertNotIn("_stem_tail", res)
+
+    def test_wrapped_stem_e2e_not_cut(self):
+        # 端到端：跨行长题干（前半句句号 + 后半句问句）不得被切成两半。
+        # 这是"tail 自带问号就不切"那条闸门的真实路径验证。
+        rows = [
+            _row(_CD_REAL, 900, 10, 160),
+            _row("9. 根据《印刷业管理条例》的规定。", 40, 110, 600),
+            _row("下列哪一项说法是正确的？", 40, 140, 600),
+            _row("A. 准印证", 60, 180),
+            _row("B. 身份证明", 60, 215),
+            _row("C. 授权证明", 60, 250),
+            _row("D. 空", 60, 285),
+        ]
+        res = _parser_vendor.parse(rows)
+        self.assertIn("下列哪一项说法是正确的？", res["stem"], "跨行长题干的后半句不得被切走")
+        self.assertIn("根据《印刷业管理条例》的规定。", res["stem"], "前半句也必须留在题干里")
+        self.assertNotIn("_stem_tail", res, "整段都是题干，不应产生 tail")
+
+    def test_options_unaffected(self):
+        rows = _glued_page("9. 下列哪一项是前置条件？", "营业执照")
+        res = _parser_vendor.parse(rows)
+        self.assertEqual(
+            [(o["letter"], o["text"]) for o in res["opts"]],
+            [("A", "准印证"), ("B", "法定代表人身份证明"), ("C", "著作权授权证明"), ("D", "空")],
+        )
+
+    def test_no_question_dropped(self):
+        # 断句只改 stem 文本，不改变题目结构：选项数量、字母连续性与断句前一致
+        rows_glued = _glued_page("9. 下列哪一项是前置条件？", "营业执照")
+        rows_clean = _glued_page("9. 下列哪一项是前置条件？", "", ("a", "b", "c", "d"))
+        # 用同一批选项正文，只保留题干行，作为"无粘连"的对照组
+        rows_clean = [r for r in rows_glued if r["text"] != "营业执照"]
+        a = _parser_vendor.parse(rows_glued)
+        b = _parser_vendor.parse(rows_clean)
+        self.assertEqual(len(a["opts"]), len(b["opts"]), "断句前后选项数必须相同")
+        self.assertEqual(
+            [o["letter"] for o in a["opts"]],
+            [o["letter"] for o in b["opts"]],
+            "断句前后选项字母序列必须相同",
+        )
+        # 断句后的题干恰好等于对照组题干（说明只去掉了粘连那一截）
+        self.assertEqual(a["stem"], b["stem"])
+
+    def test_no_false_cut_on_natural_wrap(self):
+        # 长题干自然跨行、末行不以标点收尾 → 整段保留
+        rows = [
+            _row("剩余时间 32:43", 900, 10, 160),
+            _row("9. 根据《印刷业管理条例》的规定，下列关于印刷企业", 40, 110, 600),
+            _row("经营活动的说法中，正确的是", 40, 140, 600),
+            _row("A. 准印证", 60, 180),
+            _row("B. 身份证明", 60, 215),
+            _row("C. 授权证明", 60, 250),
+            _row("D. 空", 60, 285),
+        ]
+        res = _parser_vendor.parse(rows)
+        self.assertIn("经营活动的说法中，正确的是", res["stem"], "自然换行的长题干不得被切")
+        self.assertNotIn("_stem_tail", res, "没有可切内容时不应产生 tail")
+
+    def test_option_text_with_punct_not_cut(self):
+        # 选项正文含问号 → 不影响题干切分（题干本身不以标点收尾）
+        rows = [
+            _row("剩余时间 32:43", 900, 10, 160),
+            _row("9. 下列说法正确的是", 40, 110, 600),
+            _row("A. 这样对吗？", 60, 180),
+            _row("B. 这样对吗", 60, 215),
+            _row("C. 甲乙丙", 60, 250),
+            _row("D. 空", 60, 285),
+        ]
+        res = _parser_vendor.parse(rows)
+        self.assertEqual(res["stem"], "9. 下列说法正确的是")
+        self.assertNotIn("_stem_tail", res)
+        self.assertEqual(res["opts"][0]["text"], "这样对吗？", "选项正文里的问号不得被切走")
+
+    def test_no_options_path_also_split(self):
+        # 没有识别到任何选项字母时走另一条拼接分支，同样要切
+        rows = [
+            _row("剩余时间 32:43", 900, 10, 160),
+            _row("9. 下列哪一项是前置条件？", 40, 110, 600),
+            _row("营业执照", 40, 140, 200),
+        ]
+        res = _parser_vendor.parse(rows)
+        self.assertEqual(res["stem"], "9. 下列哪一项是前置条件？")
+        self.assertEqual(res.get("_stem_tail"), "营业执照")
+        self.assertEqual(res["opts"], [])
+
+
+# ── T-4 补漏：rapid 路径（parser_v3.py）接入同一断句判据 ──────────
+# server.py 在 engine_used=='rapid' 时优先走 parser_v3.parse，所以两条 OCR 路径
+# 都必须做同样的断句，否则同一页面在两个引擎下的 stem 不同、题库命中率随引擎漂移。
+
+import parser_v3 as _parser_v3  # noqa: E402
+
+# 真机计时条文案。考试系统并不统一写「倒计时」，「剩余时间 44:58」是最常见的一种，
+# 因此等价性与计时过滤用例都以它为准；两种文案各覆盖一次。
+_CD_REAL = "剩余时间 44:58"
+_CD_ALT = "倒计时 32:43"
+
+
+def _glued_page_v3(stem_line, glue_line, opt_texts=("准印证", "法定代表人身份证明", "著作权授权证明", "空")):
+    rows = [
+        _row(_CD_REAL, 900, 10, 160),
+        _row(stem_line, 40, 110, 600),
+        _row(glue_line, 40, 140, 200),
+    ]
+    for i, t in enumerate(opt_texts):
+        rows.append(_row("%s. %s" % ("ABCD"[i], t), 60, 180 + i * 35))
+    return rows
+
+
+class StemGlueRemovedV3(unittest.TestCase):
+    """parser_v3（rapid 路径）与 v2 行为一致。"""
+
+    def test_glue_tail_cut_from_stem(self):
+        rows = _glued_page_v3("9. 下列哪一项是开办印刷企业的前置条件？", "营业执照")
+        res = _parser_v3.parse(rows)
+        self.assertNotIn("营业执照", res["stem"], "rapid 路径的粘连内容也不得留在题干里")
+        self.assertEqual(res["stem"], "9. 下列哪一项是开办印刷企业的前置条件？")
+        self.assertEqual(res.get("_stem_tail"), "营业执照", "切出的文本必须保留")
+
+    def test_equivalent_to_v2(self):
+        # 同一构造输入必须得到同一结果：stem / opts / _stem_tail 三者都比
+        rows = _glued_page_v3("9. 下列哪一项是开办印刷企业的前置条件？", "营业执照")
+        a = _parser_vendor.parse(rows)
+        b = _parser_v3.parse(rows)
+        self.assertEqual(a["stem"], b["stem"], "两条路径的题干必须一致")
+        self.assertEqual(a.get("_stem_tail"), b.get("_stem_tail"), "切出的粘连文本必须一致")
+        self.assertEqual(
+            [(o["letter"], o["text"]) for o in a["opts"]],
+            [(o["letter"], o["text"]) for o in b["opts"]],
+            "两条路径的选项必须一致",
+        )
+
+    def test_reuses_same_criterion(self):
+        # 判据必须是同一份实现，不能各写一份：v3 里应能引到 v2 的那个函数
+        self.assertIs(
+            _parser_v3.split_stem_at_sentence_end,
+            _parser_vendor.split_stem_at_sentence_end,
+            "parser_v3 必须 import 复用 parser 的判据，不得自带一份",
+        )
+        self.assertEqual(_parser_v3.COMPLETION_PUNCT, _parser_vendor.COMPLETION_PUNCT)
+
+    def test_no_options_path_also_split(self):
+        rows = [
+            _row(_CD_REAL, 900, 10, 160),
+            _row("9. 下列哪一项是前置条件？", 40, 110, 600),
+            _row("营业执照", 40, 140, 200),
+        ]
+        res = _parser_v3.parse(rows)
+        self.assertEqual(res["stem"], "9. 下列哪一项是前置条件？")
+        self.assertEqual(res.get("_stem_tail"), "营业执照")
+        self.assertEqual(res["opts"], [])
+
+    def test_no_question_dropped(self):
+        # 断句只改 stem 文本，不改变题目结构
+        rows_glued = _glued_page_v3("9. 下列哪一项是前置条件？", "营业执照")
+        rows_clean = [r for r in rows_glued if r["text"] != "营业执照"]
+        a = _parser_v3.parse(rows_glued)
+        b = _parser_v3.parse(rows_clean)
+        self.assertEqual(len(a["opts"]), len(b["opts"]), "断句前后选项数必须相同")
+        self.assertEqual(
+            [o["letter"] for o in a["opts"]],
+            [o["letter"] for o in b["opts"]],
+            "断句前后选项字母序列必须相同",
+        )
+        self.assertEqual(a["stem"], b["stem"])
+
+    # ── 三条防误伤，在 v3 路径下同样覆盖 ──
+
+    def test_no_false_cut_on_natural_wrap(self):
+        rows = [
+            _row(_CD_REAL, 900, 10, 160),
+            _row("9. 根据《印刷业管理条例》的规定，下列关于印刷企业", 40, 110, 600),
+            _row("经营活动的说法中，正确的是", 40, 140, 600),
+            _row("A. 准印证", 60, 180),
+            _row("B. 身份证明", 60, 215),
+            _row("C. 授权证明", 60, 250),
+            _row("D. 空", 60, 285),
+        ]
+        res = _parser_v3.parse(rows)
+        self.assertIn("经营活动的说法中，正确的是", res["stem"], "自然换行的长题干不得被切")
+        self.assertNotIn("_stem_tail", res)
+
+        # 与 v2 一致
+        a = _parser_vendor.parse(rows)
+        self.assertEqual(a["stem"], res["stem"])
+
+    def test_no_split_when_mid_punct(self):
+        rows = [
+            _row(_CD_REAL, 900, 10, 160),
+            _row("9. 甲正确？乙正确", 40, 110, 600),
+            _row("并说明理由", 40, 140, 600),
+            _row("A. 甲", 60, 180),
+            _row("B. 乙", 60, 215),
+            _row("C. 丙", 60, 250),
+            _row("D. 丁", 60, 285),
+        ]
+        res = _parser_v3.parse(rows)
+        self.assertIn("并说明理由", res["stem"], "题干中间有问号但末行无标点，不得切")
+        self.assertNotIn("_stem_tail", res)
+
+    def test_option_text_with_punct_not_cut(self):
+        rows = [
+            _row(_CD_REAL, 900, 10, 160),
+            _row("9. 下列说法正确的是", 40, 110, 600),
+            _row("A. 这样对吗？", 60, 180),
+            _row("B. 这样对吗", 60, 215),
+            _row("C. 甲乙丙", 60, 250),
+            _row("D. 空", 60, 285),
+        ]
+        res = _parser_v3.parse(rows)
+        self.assertEqual(res["stem"], "9. 下列说法正确的是")
+        self.assertNotIn("_stem_tail", res)
+        self.assertIn("？", res["opts"][0]["text"], "选项正文里的问号不得被切走")
+
+
+class CountdownFilterV3(unittest.TestCase):
+    """rapid 路径的计时条过滤：必须与 v2 等同。
+
+    题干里混进计时文字的直接后果不是"难看"，而是题干**每秒都在变**：
+    同一道题在 44:58 和 44:57 读到的 stem 不同，题库标准化后永远对不上。
+    """
+
+    def _page(self, cd_text):
+        return [
+            _row(cd_text, 900, 10, 160),
+            _row("9. 下列哪一项是开办印刷企业的前置条件？", 40, 110, 600),
+            _row("A. 准印证", 60, 180),
+            _row("B. 法定代表人身份证明", 60, 215),
+            _row("C. 著作权授权证明", 60, 250),
+            _row("D. 空", 60, 285),
+        ]
+
+    def test_remaining_time_not_in_stem(self):
+        # 真机常见文案：只认「倒计时」的实现在这里会把整串拼进题干
+        res = _parser_v3.parse(self._page(_CD_REAL))
+        self.assertNotIn("剩余时间", res["stem"], "计时条文案不得进题干")
+        self.assertNotIn("44:58", res["stem"], "计时条的秒数不得进题干")
+        self.assertEqual(res["stem"], "9. 下列哪一项是开办印刷企业的前置条件？")
+
+    def test_equivalent_to_v2_on_real_text(self):
+        rows = self._page(_CD_REAL)
+        a = _parser_vendor.parse(rows)
+        b = _parser_v3.parse(rows)
+        self.assertEqual(a["stem"], b["stem"], "真实计时文案下两条路径必须一致")
+        self.assertEqual(
+            [(o["letter"], o["text"]) for o in a["opts"]],
+            [(o["letter"], o["text"]) for o in b["opts"]],
+        )
+
+    def test_countdown_still_works(self):
+        # 原有能力不得回退
+        res = _parser_v3.parse(self._page(_CD_ALT))
+        self.assertNotIn("倒计时", res["stem"])
+        self.assertNotIn("32:43", res["stem"])
+        a = _parser_vendor.parse(self._page(_CD_ALT))
+        self.assertEqual(a["stem"], res["stem"])
+
+    def test_variants_equivalent(self):
+        # 计时文案的其它常见形态：带「剩余」、裸 mm:ss、hh:mm:ss
+        for cd in ("剩余 12:34", "44:58", "10:00:00", "剩余时间 01:07"):
+            with self.subTest(cd=cd):
+                rows = self._page(cd)
+                self.assertEqual(
+                    _parser_vendor.parse(rows)["stem"],
+                    _parser_v3.parse(rows)["stem"],
+                    "%r 下两条路径应一致" % cd,
+                )
+                self.assertNotIn(cd.split()[-1], _parser_v3.parse(rows)["stem"])
+
+    def test_reuses_countdown_and_clock_text(self):
+        # 计时判据必须与 v2 同一份实现，不得各写一份（否则又会长出新的差异）
+        self.assertIs(_parser_v3.COUNTDOWN, _parser_vendor.COUNTDOWN, "COUNTDOWN 必须复用")
+        self.assertIs(_parser_v3.CLOCK_TEXT, _parser_vendor.CLOCK_TEXT, "CLOCK_TEXT 必须复用")
+
+
+
+
+class StemTailLogged(unittest.TestCase):
+    """_stem_tail 必须被 server 侧消费成日志，且不改变 parsed 内容。"""
+
+    def _load_rows_to_parsed(self):
+        """把 server.rows_to_parsed 单独取出来用，避开整份 server 的重依赖。"""
+        import ast
+        import os as _os
+        src_path = _os.path.join(_os.path.dirname(__file__), "..", "engine", "server.py")
+        with open(src_path, encoding="utf-8") as f:
+            src = f.read()
+        tree = ast.parse(src)
+        # 只取 _log_stem_tail 与 rows_to_parsed 两个函数，在受控命名空间里编译
+        wanted = {"_log_stem_tail", "rows_to_parsed"}
+        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
+        self.assertEqual(len(nodes), 2, "应能在 server.py 中找到两个目标函数")
+        mod = ast.Module(body=nodes, type_ignores=[])
+        ns = {
+            "log": lambda m: self.logs.append(m),
+            "parser_v3": _parser_v3,
+            "P2": _parser_vendor,
+        }
+        exec(compile(mod, src_path, "exec"), ns)  # noqa: S102
+        return ns["rows_to_parsed"]
+
+    def setUp(self):
+        self.logs = []
+
+    def test_tail_logged(self):
+        rows_to_parsed = self._load_rows_to_parsed()
+        rows = [
+            _row(_CD_REAL, 900, 10, 160),
+            _row("9. 下列哪一项是前置条件？", 40, 110, 600),
+            _row("营业执照", 40, 140, 200),
+            _row("A. 准印证", 60, 180),
+            _row("B. 身份证明", 60, 215),
+            _row("C. 授权证明", 60, 250),
+            _row("D. 空", 60, 285),
+        ]
+        parsed = rows_to_parsed(rows, 0, 0, "windows")
+        self.assertTrue(
+            any("粘连" in m and "营业执照" in m for m in self.logs),
+            "切出的粘连文本必须写进日志，实际：%r" % (self.logs,),
+        )
+        # parsed 原样返回：stem / opts / _stem_tail 都不受日志影响
+        self.assertEqual(parsed["stem"], "9. 下列哪一项是前置条件？")
+        self.assertEqual(parsed.get("_stem_tail"), "营业执照")
+        self.assertEqual([o["letter"] for o in parsed["opts"]], ["A", "B", "C", "D"])
+
+    def test_no_tail_no_log(self):
+        rows_to_parsed = self._load_rows_to_parsed()
+        rows = [
+            _row(_CD_REAL, 900, 10, 160),
+            _row("9. 下列哪一项是前置条件？", 40, 110, 600),
+            _row("A. 准印证", 60, 180),
+            _row("B. 身份证明", 60, 215),
+            _row("C. 授权证明", 60, 250),
+            _row("D. 空", 60, 285),
+        ]
+        parsed = rows_to_parsed(rows, 0, 0, "windows")
+        self.assertNotIn("_stem_tail", parsed)
+        self.assertFalse(
+            any("粘连" in m for m in self.logs),
+            "没有 tail 时不应写日志，实际：%r" % (self.logs,),
+        )
+
+    def test_tail_truncated(self):
+        # tail 很长时日志必须截断，避免刷屏
+        rows_to_parsed = self._load_rows_to_parsed()
+        long_tail = "营业执照" * 30
+        rows = [
+            _row(_CD_REAL, 900, 10, 160),
+            _row("9. 下列哪一项是前置条件？", 40, 110, 600),
+            _row(long_tail, 40, 140, 200),
+            _row("A. 准印证", 60, 180),
+            _row("B. 身份证明", 60, 215),
+            _row("C. 授权证明", 60, 250),
+            _row("D. 空", 60, 285),
+        ]
+        rows_to_parsed(rows, 0, 0, "windows")
+        msg = [m for m in self.logs if "粘连" in m]
+        self.assertEqual(len(msg), 1, "应恰好一条粘连日志")
+        self.assertLess(len(msg[0]), len(long_tail), "日志内容必须短于原始 tail（已截断）")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

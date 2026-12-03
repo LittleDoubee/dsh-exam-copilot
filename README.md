@@ -2,7 +2,7 @@
 
 DeepSeek Harness（DSH）的考试辅助插件：识别屏幕或浏览器中的试题，结合题库与大模型给出答案，支持人机协同与全自动作答。
 
-![version](https://img.shields.io/badge/version-0.7.0-blue) ![platform](https://img.shields.io/badge/platform-Windows-lightgrey)
+![version](https://img.shields.io/badge/version-0.7.1-blue) ![platform](https://img.shields.io/badge/platform-Windows-lightgrey)
 
 ## 功能
 
