@@ -16,7 +16,12 @@
 
 import re
 
-OPT_RE = re.compile(r"^\s*[\(（]?([A-Ha-h])[\)）]?\s*[\.．、:：]\s*\S|^\s*[\(（]([A-Ha-h])[\)）]\s*\S")
+from optrows import find_unlabeled_options, drop_ruby_lines, drop_blank_continuation, is_fragment
+
+# 选项字母与正文之间的分隔符：句点（半角/全角）、顿号、冒号、间隔号族，以及空白。
+# OCR 经常把字母后的点读成间隔号（·），这一族不收进来就会整组选项漏判，
+# 连带题干区也定位不到（题干依赖选项块的位置）。
+OPT_RE = re.compile(r"^\s*[\(（]?([A-Ha-h])[\)）]?\s*[\.．、:：·‧•\s]+\S|^\s*[\(（]([A-Ha-h])[\)）]\s*\S")
 PROG_RE = re.compile(r"第\s*\d+\s*[题道]|(?<!\d)\d{1,3}\s*/\s*\d{1,3}(?!\d)")
 TIMER_RE = re.compile(r"剩余时间|倒计时|(?<!\d)\d{1,2}\s*[:：∶]\s*\d{2}(\s*[:：∶]\s*\d{2})?(?!\d)")
 NAV_RE = re.compile(r"上一题|下一题|提交|交卷|标记|跳过")
@@ -30,6 +35,20 @@ def _box(rows, pad=4):
     x1 = max(r["x"] + r["w"] for r in rows)
     y1 = max(r["y"] + r["h"] for r in rows)
     return {"x": int(x0 - pad), "y": int(y0 - pad), "w": int(x1 - x0 + 2 * pad), "h": int(y1 - y0 + 2 * pad)}
+
+
+def _box_wide_x(rows, pad_x=16, pad_y=4):
+    """左右留宽、上下照旧。
+
+    为什么左右要宽：两次 OCR 的行宽/行位会有几像素差，
+    框得刚好齐就会把最长的那条选项切掉半个字，OCR 直接读不到那条选项。
+    上下不能留宽 —— 上面紧挨着题干与答题说明，留宽会把它们框进来。
+    """
+    x0 = min(r["x"] for r in rows)
+    y0 = min(r["y"] for r in rows)
+    x1 = max(r["x"] + r["w"] for r in rows)
+    y1 = max(r["y"] + r["h"] for r in rows)
+    return {"x": int(x0 - pad_x), "y": int(y0 - pad_y), "w": int(x1 - x0 + 2 * pad_x), "h": int(y1 - y0 + 2 * pad_y)}
 
 
 def _norm(rows):
@@ -144,6 +163,85 @@ def _option_block(rows):
     return block, opt_rows
 
 
+def _detect_nav(rows, used):
+    """按钮：角色与 zones.js 对齐（next / prev / submit），每个只取第一个匹配。"""
+    nav_rows = []
+    out = []
+    for role, pat in (("next", r"下一题"), ("prev", r"上一题"), ("submit", r"交卷|提交")):
+        hit = [r for r in rows if id(r) not in used and re.search(pat, r["text"]) and len(r["text"]) <= 8]
+        if hit:
+            out.append({"role": role, **_box(hit[:1], pad=2), "conf": 0.7})
+            used.add(id(hit[0]))
+            nav_rows.append(hit[0])
+    return out, nav_rows
+
+
+def _detect_question(rows, used, opt_rows, block, prog_rows, timer_rows):
+    """题干区：选项块上方，进度/计时下方，与选项同栏，且是紧邻的一段。"""
+    if not opt_rows:
+        return None
+    top_limit = opt_rows[0]["y"]
+    floor = max([r["y"] + r["h"] for r in prog_rows[:1] + timer_rows[:1]
+                 if r["y"] < top_limit] or [float("-inf")])
+    q_rows = [r for r in rows if id(r) not in used and floor <= r["y"] < top_limit]
+    # 题干与选项同栏：只保留与选项块横向重叠的行。
+    # 页面左侧常有说明栏/目录，它们的文字行同样落在选项上方，
+    # 不按栏筛会把说明文字并进题干框，框宽到横跨整页。
+    opt_left = min(r["x"] for r in block)
+    opt_right = max(r["x"] + r["w"] for r in block)
+    same_col = [r for r in q_rows if r["x"] < opt_right and r["x"] + r["w"] > opt_left]
+    if same_col:
+        q_rows = same_col
+    # 题干只取紧邻选项区的那一段（上方有断层就停）：
+    # 页面顶部的窗口标题栏/chrome 离正文有断层，
+    # 把它们框进题干区，识别结果就带上乱码。
+    # 振假名（日文注音）与答题说明不属于题干，框之前先剔掉；
+    # 碎片行（窗口 chrome 上的小字/图标）同样不是题干。
+    q_rows = drop_blank_continuation(drop_ruby_lines(q_rows))
+    q_rows = [r for r in q_rows if not is_fragment(r)]
+    # 只取紧邻选项块的那一段：自下而上，遇到大段空白就停
+    q_rows.sort(key=lambda r: r["y"])
+    seg = []
+    for r in reversed(q_rows):
+        if seg and seg[-1]["y"] - (r["y"] + r["h"]) > max(r["h"], seg[-1]["h"]) * 2.5:
+            break
+        seg.append(r)
+    seg.reverse()
+    if not seg:
+        return None
+    conf = 0.6
+    if QNUM_RE.match(seg[0]["text"]) or QTYPE_RE.search(seg[0]["text"]):
+        conf = 0.85
+    return {"role": "question", **_box(seg), "conf": conf}
+
+
+def _detect_options(rows, used, notes):
+    """选项区：先找带字母前缀的选项块，找不到就按版面对齐推断无序号选项。
+
+    返回 (box, opt_rows)。
+    """
+    block, opt_rows = _option_block(rows)
+    unlabeled = False
+    if not opt_rows:
+        # 页面上的选项可能没有字母前缀（很多日文考试页就是纯文字选项）：
+        # 按版面对齐（左边界 + 等距 + 数量）推断出选项块。
+        found = find_unlabeled_options(rows)
+        if found:
+            opt_rows = [l for l, _ in found]
+            block = list(opt_rows)
+            unlabeled = True
+            notes.append("选项没有字母前缀，按版面对齐推断")
+    if not opt_rows:
+        notes.append("未找到连续的 A/B/C 选项行")
+        return None, []
+    n = len(opt_rows)
+    conf = 0.7 if unlabeled else round(min(0.95, 0.55 + 0.1 * n), 2)
+    # 选项区留宽一点：两次 OCR 的行宽会有几像素差，
+    # 框得刚好齐就会把最长的那条选项切掉半个字，OCR 直接读不到。
+    used.update(id(r) for r in block)
+    return {"role": "options", **_box_wide_x(block), "conf": conf}, opt_rows
+
+
 def detect(rows, frame=None):
     """frame = 可选 {w,h}，用于把明显在边角的 timer/progress 置信度调高。"""
     rows = _norm(rows)
@@ -152,19 +250,15 @@ def detect(rows, frame=None):
         return {"zones": [], "score": 0.0, "notes": ["没有 OCR 行"]}
 
     used = set()
-
-    block, opt_rows = _option_block(rows)
-    if opt_rows:
-        n = len(opt_rows)
-        zones.append({"role": "options", **_box(block), "conf": round(min(0.95, 0.55 + 0.1 * n), 2)})
-        used.update(id(r) for r in block)
-    else:
-        notes.append("未找到连续的 A/B/C 选项行")
+    opt_zone, opt_rows = _detect_options(rows, used, notes)
+    if opt_zone:
+        zones.append(opt_zone)
 
     timer_rows = [r for r in rows if id(r) not in used and TIMER_RE.search(r["text"])]
     if timer_rows:
         r = timer_rows[0]
-        zones.append({"role": "timer", **_box([r]), "conf": 0.8 if "剩余" in r["text"] or "倒计时" in r["text"] else 0.6})
+        is_cn = "剩余" in r["text"] or "倒计时" in r["text"]
+        zones.append({"role": "timer", **_box([r]), "conf": 0.8 if is_cn else 0.6})
         used.add(id(r))
 
     prog_rows = [r for r in rows if id(r) not in used and PROG_RE.search(r["text"])]
@@ -175,36 +269,14 @@ def detect(rows, frame=None):
     else:
         notes.append("未找到题号/进度")
 
-    # 按钮：角色与 zones.js 对齐（next / prev / submit），每个只取第一个匹配
-    nav_rows = []
-    for role, pat in (("next", r"下一题"), ("prev", r"上一题"), ("submit", r"交卷|提交")):
-        hit = [r for r in rows if id(r) not in used and re.search(pat, r["text"]) and len(r["text"]) <= 8]
-        if hit:
-            zones.append({"role": role, **_box(hit[:1], pad=2), "conf": 0.7})
-            used.add(id(hit[0]))
-            nav_rows.append(hit[0])
+    zones.extend(_detect_nav(rows, used)[0])
 
-    # 题干：选项块上方，进度/计时下方，未被占用的行
-    if opt_rows:
-        top_limit = opt_rows[0]["y"]
-        floor = max([r["y"] + r["h"] for r in prog_rows[:1] + timer_rows[:1]
-                     if r["y"] < top_limit] or [float("-inf")])
-        q_rows = [r for r in rows if id(r) not in used and floor <= r["y"] < top_limit]
-        # 只取紧邻选项块的那一段：自下而上，遇到大段空白就停
-        q_rows.sort(key=lambda r: r["y"])
-        seg = []
-        for r in reversed(q_rows):
-            if seg and seg[-1]["y"] - (r["y"] + r["h"]) > max(r["h"], seg[-1]["h"]) * 2.5:
-                break
-            seg.append(r)
-        seg.reverse()
-        if seg:
-            conf = 0.6
-            if QNUM_RE.match(seg[0]["text"]) or QTYPE_RE.search(seg[0]["text"]):
-                conf = 0.85
-            zones.append({"role": "question", **_box(seg), "conf": conf})
-        else:
-            notes.append("选项上方没有题干文字")
+    block = opt_rows or []
+    q = _detect_question(rows, used, opt_rows, block, prog_rows, timer_rows)
+    if q:
+        zones.append(q)
+    elif opt_rows:
+        notes.append("选项上方没有题干文字")
 
     for z in zones:
         z["source"] = "auto"

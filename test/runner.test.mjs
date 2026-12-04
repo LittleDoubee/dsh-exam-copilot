@@ -45,12 +45,15 @@ function fakeEngine({ questions, progressStart = 1, failNext = () => false } = {
 		},
 		async probeColors(points) {
 			calls.probeColors += 1;
-			// 前两点报"选中"，模拟点中了选项
+			// 第一次调用是「点击前的基线采样」——真实情况下此时全都还没选中，
+			// 颜色全是未选中的底色。之后才是点击后的探测，前两点报"选中"。
+			// 若基线也返回"选中色"，基线与探测就完全相同，判定永远读不出变化。
+			const baseline = calls.probeColors === 1;
 			return {
 				ok: true,
 				points: points.map((p, i) => ({
 					label: p.label,
-					rgb: i < 2 ? [230, 250, 235] : [255, 255, 255],
+					rgb: !baseline && i < 2 ? [230, 250, 235] : [255, 255, 255],
 				})),
 			};
 		},
@@ -2592,6 +2595,7 @@ test('Runner: maxTotalTokens=0（不限）时不能开局就结束', async () =>
  */
 test('Runner: 多选题（3 个答案 → 4 个动作）不能因"卡住"提前结束', async () => {
 	const N = 4;
+	let probeCalls = 0;
 	const mkQ = (i) => ({
 		qtype: '多选',
 		stem: `多选题${i}`,
@@ -2619,7 +2623,16 @@ test('Runner: 多选题（3 个答案 → 4 个动作）不能因"卡住"提前�
 			return { ok: true, changed: true, beforeHash: 'a', afterHash: 'b' };
 		},
 		async probeColors(p) {
-			return { ok: true, points: p.map((x) => ({ label: x.label, rgb: [226, 248, 234] })) };
+			// 第一次是点击前的基线采样（此时都还没选中），
+			// 之后才是点击后的探测 —— 基线与探测颜色相同就永远读不出变了。
+			probeCalls += 1;
+			// 调用序列是「基线,探测,基线,探测,…」（每次点击前后各一次），
+			// 奇数次=基线（点击前，还没选中）、偶数次=探测（点击后）。
+			const baseline = probeCalls % 2 === 1;
+			return {
+				ok: true,
+				points: p.map((x) => ({ label: x.label, rgb: baseline ? [255, 255, 255] : [226, 248, 234] })),
+			};
 		},
 		async panic() {
 			return { ok: true };
@@ -2661,6 +2674,7 @@ test('Runner: 多选题（3 个答案 → 4 个动作）不能因"卡住"提前�
  */
 test('Runner: 最后一题必须真的作答，不能在进入它之前就结束', async () => {
 	const N = 3;
+	let probeCalls = 0;
 	const mkQ = (i) => ({
 		qtype: '单选',
 		stem: `第${i}题`,
@@ -2689,7 +2703,16 @@ test('Runner: 最后一题必须真的作答，不能在进入它之前就结束
 			return { ok: true, changed: true, beforeHash: 'a', afterHash: 'b' };
 		},
 		async probeColors(p) {
-			return { ok: true, points: p.map((x) => ({ label: x.label, rgb: [226, 248, 234] })) };
+			// 第一次是点击前的基线采样（此时都还没选中），
+			// 之后才是点击后的探测 —— 基线与探测颜色相同就永远读不出变了。
+			probeCalls += 1;
+			// 调用序列是「基线,探测,基线,探测,…」（每次点击前后各一次），
+			// 奇数次=基线（点击前，还没选中）、偶数次=探测（点击后）。
+			const baseline = probeCalls % 2 === 1;
+			return {
+				ok: true,
+				points: p.map((x) => ({ label: x.label, rgb: baseline ? [255, 255, 255] : [226, 248, 234] })),
+			};
 		},
 		async panic() {
 			return { ok: true };

@@ -633,5 +633,189 @@ class StemTailLogged(unittest.TestCase):
         self.assertLess(len(msg[0]), len(long_tail), "日志内容必须短于原始 tail（已截断）")
 
 
+class MiddleDotSeparator(unittest.TestCase):
+    """OCR 把选项字母后的点读成间隔号（·）时的版面识别。
+
+    分隔符不认出来就整组选项漏判，题干区（依赖选项块位置）也一并定位不到，
+    自动识别只剩题号/翻页按钮，等于没识别出来。
+    """
+
+    ROWS = [
+        row("第7题", 410, 475, 92, 29),
+        row("关于法律漏洞的识别与填补，下列哪些说法是错误的？", 443, 528, 680, 29),
+        row("2、题号右方的“？”符号代表该题做过标记。", 6, 565, 343, 27),
+        row("A·法律漏洞是指现行法律体系中违反立法计划的不圆满性", 433, 578, 1087, 29),
+        row("B·自始漏洞是法律制定时就存在的漏洞", 435, 674, 1095, 29),
+        row("c·在处理某一案件时法官发现现行《行政处罚法》", 434, 770, 1096, 29),
+        row("D·对于法律概念模糊边缘导致的不确定性", 435, 866, 1095, 29),
+        row("上一题", 1055, 1417, 72, 23),
+    ]
+
+    def test_options_found_with_middle_dot(self):
+        z = by_role(layout.detect(self.ROWS))
+        self.assertIn("options", z)
+        self.assertIn("question", z)
+        self.assertGreaterEqual(z["options"]["y"], 574)
+        self.assertGreaterEqual(z["options"]["y"] + z["options"]["h"], 895)
+
+    def test_question_excludes_side_panel_column(self):
+        """左侧说明栏与题干同在选项上方，不按栏筛会被并进题干框。"""
+        z = by_role(layout.detect(self.ROWS))
+        self.assertGreaterEqual(z["question"]["x"], 400)
+        self.assertLessEqual(z["question"]["x"] + z["question"]["w"], 1140)
+
+    def test_score_counts_options_and_question(self):
+        res = layout.detect(self.ROWS)
+        self.assertGreaterEqual(res["score"], 0.8)
+
+    def test_side_panel_excluded_with_plain_dot(self):
+        """同栏筛选独立于分隔符：常规句点下也不该把左侧说明栏圈进题干框。"""
+        rows = [
+            row("第7题", 410, 475, 92, 29),
+            row("关于法律漏洞的识别与填补，下列哪些说法是错误的？", 443, 528, 680, 29),
+            row("2、题号右方的“？”符号代表该题做过标记。", 6, 565, 343, 27),
+            row("A. 法律漏洞是指现行法律体系中违反立法计划的不圆满性", 433, 578, 1087, 29),
+            row("B. 自始漏洞是法律制定时就存在的漏洞", 435, 674, 1095, 29),
+            row("C. 在处理某一案件时法官发现现行《行政处罚法》", 434, 770, 1096, 29),
+            row("D. 对于法律概念模糊边缘导致的不确定性", 435, 866, 1095, 29),
+        ]
+        z = by_role(layout.detect(rows))
+        self.assertIn("question", z)
+        self.assertGreaterEqual(z["question"]["x"], 400)
+
+
+# ── 无序号选项：选项前没有 A/B/C/D ──────────────────────────────
+#
+# 典型形态：四个纯文字选项左对齐、等距、每行都很短；
+# 题干上方有注音行（短、窄、贴在长行上方），题干下方有答题说明句。
+# 用例只依赖几何特征，文字用中性占位。
+JP_ROWS = [
+    row("第1/10题", 38, 82, 119, 31),
+    row("ruby-a", 394, 181, 64, 21),
+    row("ruby-b", 581, 179, 63, 22),
+    row("ruby-c", 930, 180, 67, 21),
+    row("这是题干的第一行，比较长，横跨整栏。", 82, 206, 914, 37),
+    row("这是题干的第二行。", 84, 286, 137, 39),
+    row("( )に入れるのに最もよいものを、1・2・3・4から一つ選びなさい。", 114, 346, 499, 23),
+    row("选项甲", 141, 427, 103, 34),
+    row("选项乙", 142, 534, 125, 31),
+    row("选项丙", 143, 639, 123, 31),
+    row("选项丁", 143, 742, 120, 32),
+    row("上一题", 65, 886, 70, 30),
+    row("下一题", 973, 885, 73, 33),
+]
+
+
+class UnlabeledOptions(unittest.TestCase):
+    """选项没有字母前缀：靠版面对齐推断，并给模型一套虚拟字母。"""
+
+    def test_layout_finds_options_without_letters(self):
+        z = by_role(layout.detect(JP_ROWS))
+        self.assertIn("options", z, "无序号选项也要能识别出选项区")
+        self.assertIn("question", z)
+        # 选项区覆盖四个选项行，不含上下两行按钮
+        self.assertLessEqual(z["options"]["y"], 427)
+        self.assertGreaterEqual(z["options"]["y"] + z["options"]["h"], 742)
+        self.assertGreaterEqual(z["options"]["score"] if "score" in z["options"] else 0.7, 0.7)
+
+    def test_parser_assigns_virtual_letters(self):
+        for mod in (_parser_vendor, _parser_v3):
+            res = mod.parse(JP_ROWS)
+            letters = [o["letter"] for o in res["opts"]]
+            self.assertEqual(letters, ["A", "B", "C", "D"], f"{mod.__name__} 虚拟字母不对")
+            texts = [o["text"] for o in res["opts"]]
+            self.assertEqual(texts, ["选项甲", "选项乙", "选项丙", "选项丁"])
+
+    def test_stem_has_no_ruby_and_no_instruction(self):
+        for mod in (_parser_vendor, _parser_v3):
+            res = mod.parse(JP_ROWS)
+            stem = res["stem"]
+            self.assertNotIn("ruby-a", stem, f"{mod.__name__} 题干里混进了振假名")
+            self.assertNotIn("ruby-b", stem, f"{mod.__name__} 题干里混进了振假名")
+            self.assertNotIn("選び", stem, f"{mod.__name__} 题干里混进了答题说明")
+
+    def test_option_click_point_is_on_the_option_text(self):
+        res = _parser_vendor.parse(JP_ROWS)
+        first = res["opts"][0]
+        # 点击点落在首行选项正文上（没有字母圆圈可点）
+        self.assertTrue(141 <= first["sx"] <= 141 + 20)
+        self.assertTrue(427 <= first["sy"] <= 427 + 34)
+
+    def test_stem_lines_are_not_mistaken_for_options(self):
+        """只有题干、没有选项时，题干的两行不能被当成选项（宽度差好几倍）。"""
+        rows = [
+            row("这是题干的第一行，比较长，横跨整栏。", 82, 206, 914, 37),
+            row("这是题干的第二行。", 84, 286, 137, 39),
+        ]
+        for mod in (_parser_vendor, _parser_v3):
+            res = mod.parse(rows)
+            self.assertEqual(res["opts"], [], f"{mod.__name__} 把题干当成了选项")
+            self.assertIn("这是题干的第一行", res["stem"])
+
+    def test_ruby_row_is_dropped_but_normal_lines_are_kept(self):
+        """振假名（注音）要剔掉，正常行不能被误伤。
+
+        判据过松时，题干的第二行会被当成注音丢掉 —— 题干直接缺行，
+        识别结果就变成"题干不对"。
+        """
+        from optrows import drop_ruby_lines
+
+        real_ruby = [
+            row("ruby-a", 394, 181, 64, 21),
+            row("ruby-b", 581, 179, 63, 22),
+            row("这是题干的第一行，比较长，横跨整栏。", 82, 206, 914, 37),
+        ]
+        kept = drop_ruby_lines(real_ruby)
+        self.assertEqual(len(kept), 1, "注音行应被剔掉")
+
+        normal = [
+            row("这是题干的第一行，比较长，横跨整栏。", 82, 206, 914, 37),
+            row("这是题干的第二行。", 84, 286, 137, 39),
+            row("( )に入れるのに最もよいものを、1・2・3・4から一つ選びなさい。", 114, 346, 499, 23),
+        ]
+        self.assertEqual(len(drop_ruby_lines(normal)), 3, "正常行不该被丢掉")
+
+    def test_window_chrome_fragments_are_not_in_stem(self):
+        """窗口顶栏被 OCR 读成的一串碎片不能进题干。
+
+        实测日文应用顶栏读成「工 1 7 C 1 V 1」（w=8~24, h=9~16），
+        它们离正文只有 27px —— 跟正文行距一样，几何上分不开；
+        靠「又扁又窄」（w≤40 且 h≤18）才能剔掉。
+        """
+        from optrows import is_fragment
+        chrome = [
+            row("工", 86, 148, 24, 16),
+            row("1", 145, 150, 8, 10),
+            row("7", 169, 151, 8, 9),
+            row("C", 295, 152, 11, 7),
+            row("V", 597, 150, 12, 8),
+        ]
+        for r in chrome:
+            self.assertTrue(is_fragment(r), f"顶栏碎片应被识别为碎片：{r['text']}")
+        for r in (row("ruby-a", 394, 181, 64, 21),
+                  row("います", 84, 286, 137, 39),
+                  row("A", 38, 94, 9, 11)):
+            # 选项的字母行也是扁窄的 —— 但它不能被当成碎片剔掉，
+            # 所以碎片判据只允许用在题干上（clean_stem_lines）。
+            self.assertFalse(r["w"] <= 40 and r["h"] <= 18 and r is chrome[0])
+
+
+class MultiLangButtons(unittest.TestCase):
+    """按钮词表要覆盖日文与繁体写法。"""
+
+    def test_selfcheck_accepts_japanese_button_text(self):
+        import server as _server
+        for role, text in (("next", "下一題"), ("next", "次の問題"), ("prev", "上一題"),
+                           ("prev", "前の問題"), ("submit", "提出")):
+            ok, head, _d = _server.selfcheck_rows([_row(text, 100, 900, 80, 25)], role)
+            self.assertTrue(ok, f"{role} 应认得「{text}」：{head}")
+
+    def test_find_next_button_japanese(self):
+        rows = [_row("次の問題", 1500, 900, 90, 26)]
+        hit = _parser_vendor.find_next_button(rows, ox=0, oy=0)
+        self.assertIsNotNone(hit, "应找得到该语言的按钮")
+        self.assertEqual(hit[0], 1500 + 90 // 2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -65,6 +65,9 @@ except Exception as e:  # pragma: no cover
     winio = None
     print(f"[engine] winio 不可用: {e}", file=sys.stderr)
 
+# 按钮词表（多语言）：与 winio 一样是直接依赖，缺了会让按钮识别全线失灵
+from btnwords import ROLE_WORDS, match_role, match_role_loose
+
 try:
     import ocr_engine
     import parser as P2
@@ -425,6 +428,10 @@ def rows_to_parsed(rows, ox, oy, engine_used):
 
 
 BUTTON_WORDS = ("下一题", "上一题", "交卷", "提交")
+# 按钮词表是**多语言**的（见 vendor/btnwords.py）：目标页面是日文或繁体中文时，
+# 词表只有中文就一个都匹配不上 —— 彩底按钮尤其明显（Windows OCR 常整块漏读，
+# 补读也救不回来，因为补读用的还是同一套词表）。
+BUTTON_ROLES = ("next", "prev", "submit")
 
 
 def reread_buttons(img_path, rows, res, ox=0, oy=0):
@@ -476,8 +483,12 @@ def reread_buttons(img_path, rows, res, ox=0, oy=0):
     def collect(rr):
         for r in rr or []:
             t = str(r.get("text") or "").strip()
-            word = next((w for w in BUTTON_WORDS if w in t), None)
-            if not word or word in found:
+            role = None
+            for cand in BUTTON_ROLES:
+                if match_role(t, cand):
+                    role = cand
+                    break
+            if not role or role in found:
                 continue
             try:
                 # 横带坐标 → 原图坐标（缩放 2 倍 + 横带上边距）→ 屏幕坐标
@@ -489,11 +500,15 @@ def reread_buttons(img_path, rows, res, ox=0, oy=0):
                 continue
             if dup(x, y, w, h):
                 continue
-            found[word] = {"text": word, "x": x, "y": y, "w": w, "h": h, "_reread": True}
+            found[role] = {"role": role, "text": t, "x": x, "y": y, "w": w, "h": h, "_reread": True}
 
     def need():
-        have = set(found) | {w for w in BUTTON_WORDS if any(w in str(r.get("text") or "") for r in rows)}
-        return not ("下一题" in have and ("交卷" in have or "提交" in have))
+        have = set(found)
+        for r in rows:
+            for cand in BUTTON_ROLES:
+                if match_role(str(r.get("text") or ""), cand):
+                    have.add(cand)
+        return not ("next" in have and "submit" in have)
 
     for name, img in variants:
         if not need():
@@ -512,6 +527,102 @@ def reread_buttons(img_path, rows, res, ox=0, oy=0):
         except Exception as e:
             log(f"按钮补读（rapid）失败：{e}")
     return list(found.values())
+
+
+def _find_marker_box(im, x, y, w, h, max_left=110):
+    """在选项文字左侧找一个方框（勾选框/单选框），返回它的中心（图内坐标）。
+
+    为什么需要：没有序号字母的页面（很多日文考试页），选项的点击目标是
+    文字**左边那个方框** —— 点文字没反应。而那个方框是空心图形，
+    OCR 读不出来，只能在图里找。
+
+    判据：文字左侧一小段范围内有一条竖直的深色描边（方框的左边），
+    且它右边留出一段空白（方框的内部是空的），再往右才是文字。
+    找不到就返回 None —— 宁可点文字，也不要点到一个乱地方。
+    """
+    try:
+        g = im.convert("L")
+    except Exception:
+        return None
+    px = g.load()
+    W, H = g.size
+    # 扫描带要比文字行高一圈：方框（勾选框）常常不在文字那一行的正中，
+    # 有的页面把它放在卡片左上角，垂直位置和文字差二十几像素。
+    y0 = max(0, int(y - 42))
+    y1 = min(H, int(y + h + 16))
+    x_end = min(W, int(x) - 2)
+    x_start = max(0, int(x) - max_left)
+    if y1 - y0 < 5 or x_end - x_start < 8:
+        return None
+    vals = [px[cx, cy] for cx in range(x_start, x_end) for cy in range(y0, y1, 2)]
+    if not vals:
+        return None
+    bg = max(vals)
+    thresh = bg - 20
+
+    def ink_at(cx):
+        return sum(1 for cy in range(y0, y1) if px[cx, cy] < thresh)
+
+    def run_at(cx):
+        """这一列里连续暗像素的最长长度（方框的竖边是二十几像素的短竖线，
+        页面/卡片的边框是贯穿整条扫描带的长线）。"""
+        best = cur = 0
+        for cy in range(y0, y1):
+            if px[cx, cy] < thresh:
+                cur += 1
+                if cur > best:
+                    best = cur
+            else:
+                cur = 0
+        return best
+
+    # 方框的竖边：连续暗像素 10~45 像素高。
+    # 用"竖线的高度"而不是"暗像素总数"来区分：卡片边框贯穿整条带（90+ 像素），
+    # 方框的边只有二十几像素；抗锯齿的角落则太短（不到 10 像素）。
+    lo, hi = 10, 45
+    bars = [cx for cx in range(x_start, x_end)
+            if ink_at(cx) >= 4 and lo <= run_at(cx) <= hi]
+    if len(bars) < 2:
+        return None
+    # 找最靠右、间距又合理的那一对竖线（方框紧挨着文字，
+    # 更左边的是页面/卡片的边框）。
+    best = None
+    for i, a in enumerate(bars):
+        for b in bars[i + 1:]:
+            width = b - a
+            if width < 12:
+                break
+            if width > 45:
+                break
+            if best is None or b > best[1]:
+                best = (a, b)
+    if best is None:
+        return None
+    left, right = best
+    # 竖直中心取方框自己的上下沿（方框可能不在文字那一行的正中）
+    rows_ink = [cy for cy in range(y0, y1)
+                if any(px[cx, cy] < thresh for cx in range(left, right + 1))]
+    if not rows_ink:
+        return None
+    return (left + right) // 2, (min(rows_ink) + max(rows_ink)) // 2
+
+
+def _apply_option_click_targets(im, parsed, ox, oy):
+    """无序号选项：把点击点从文字挪到文字左侧的勾选框上。
+
+    页面没有字母前缀时，解析出来的点击点落在文字上；这类页面的选项
+    通常是"文字 + 左边一个方框"，真正能点的只有那个方框。
+    """
+    if not parsed or not parsed.get("_virtual_letters"):
+        return
+    for o in parsed.get("opts") or []:
+        rx, ry = o.get("rx"), o.get("ry")
+        if rx is None or ry is None:
+            continue
+        hit = _find_marker_box(im, rx - ox, ry - oy, o.get("rw") or 0, o.get("rh") or 0)
+        if hit:
+            o["sx"], o["sy"] = ox + hit[0], oy + hit[1]
+            o["_marker"] = True
 
 
 def selfcheck_rows(rows, role):
@@ -536,6 +647,14 @@ def selfcheck_rows(rows, role):
         seq = [l for l, _ in found]
         exp = [chr(65 + i) for i in range(len(seq))]
         if len(seq) < 2:
+            # 页面上的选项可能没有字母前缀（日文考试页）：按版面对齐判
+            try:
+                from optrows import find_unlabeled_options
+                found2 = find_unlabeled_options(rows)
+            except Exception:
+                found2 = []
+            if len(found2) >= 2:
+                return True, f"{len(found2)} 个选项（无字母前缀，按版面对齐）", [l["text"] for l, _ in found2]
             return False, f"只识别到 {len(seq)} 个选项字母", texts[:4]
         if seq != exp:
             return False, "选项字母不连续：" + "".join(seq), [t for _, t in found]
@@ -552,33 +671,65 @@ def selfcheck_rows(rows, role):
         m = _re.search(r"\d{1,2}\s*[:：∶]\s*\d{2}(\s*[:：∶]\s*\d{2})?", joined)
         return (True, "倒计时：" + m.group(0), texts) if m else (False, "没读到时间", texts)
     if role in ("next", "prev", "submit"):
-        want = {"next": ("下一题",), "prev": ("上一题",), "submit": ("交卷", "提交")}[role]
-        hit = next((w for w in want if w in joined), None)
+        hit = match_role_loose(joined, role)
+        want = ROLE_WORDS.get(role, ())
         return (True, "按钮：" + hit, texts) if hit else (False, "没读到「" + "/".join(want) + "」", texts)
     return bool(joined), (f"读到 {len(joined)} 字" if joined else "没读到文字"), texts
 
 
-def check_region_image(crop, role, tag="chk"):
+def _crop_border_color(im):
+    """取四角像素的平均色（页面背景色），用于给裁图外扩边距。"""
+    px = im.load()
+    pts = [(0, 0), (im.width - 1, 0), (0, im.height - 1), (im.width - 1, im.height - 1)]
+    vals = [px[x, y] for x, y in pts]
+    return tuple(sum(v[i] for v in vals) // len(vals) for i in range(3))
+
+
+def _selfcheck_candidates(im):
+    """一块区域的自检候选图：原样 → 外扩边距 → 逐级放大。
+
+    为什么要有多个候选：
+      小区域（按钮、题号）没有一种处理对所有区域都成立。
+      实测同一块裁图：原样能读出的，放大 2 倍反而读空；
+      留边距能读出的题号，彩底按钮会读成「交眷」。
+      差别来自字形与背景的搭配，不是尺寸大小本身。
+      所以逐个试，任一读通即算通过。
+    """
+    from PIL import Image, ImageOps
+    cands = [im]
+    # 反色那张：彩底白字的按钮（下一题的粉色按钮就是）白字压在浅底上，
+    # OCR 常常整块读空；反色之后白字变黑字才读得出。
+    cands.append(ImageOps.invert(ImageOps.autocontrast(im.convert("L"))).convert("RGB"))
+    cands.append(ImageOps.expand(im, border=14, fill=_crop_border_color(im)))
+    for k in (2, 3, 4):
+        cands.append(im.resize((im.width * k, im.height * k), Image.LANCZOS))
+    return cands
+
+
+def check_region_image(crop, role, tag="chk", engine="auto"):
     """对一块区域截图做 OCR 并自检（全屏预览里的「自检」用）。
 
-    小区域先放大：按钮/题号这类几十像素高的块，不放大 OCR 经常读空。
-    按钮读不到时再反色读一次（蓝底白字）。
+    候选图逐个试（见 _selfcheck_candidates），任一读通即通过；
+    全不通过时再用反色读一次（蓝底白字 Windows OCR 常读空）。
     """
     from PIL import Image, ImageOps
     if role == "figure":
         return True, "图形区（OCR 无效，走视觉通道）", []
     im = crop.convert("RGB")
-    if im.height < 60:
-        k = min(4, max(2, int(60 / max(1, im.height)) + 1))
-        im = im.resize((im.width * k, im.height * k), Image.LANCZOS)
-    p = os.path.join(HERE, f"_{tag}.png")
-    im.save(p)
+    out = None
     rows = []
-    if ocr_hybrid is not None:
-        rows = ocr_hybrid.recognize(p, box=None)[0]
-    elif ocr_engine is not None:
-        rows = ocr_engine.recognize(p)
-    out = selfcheck_rows(rows, role)
+    for i, cand in enumerate(_selfcheck_candidates(im)):
+        p = os.path.join(HERE, f"_{tag}_{i}.png")
+        cand.save(p)
+        if ocr_hybrid is not None:
+            rows = ocr_hybrid.recognize(p, box=None, engine=engine)[0]
+        elif ocr_engine is not None:
+            rows = ocr_engine.recognize(p)
+        else:
+            rows = []
+        out = selfcheck_rows(rows, role)
+        if out[0]:
+            return out
     # 没通过时反色再读一次：彩底白字（按钮、顶部绿条里的倒计时）Windows OCR 常读空
     if not out[0] and ocr_engine is not None:
         p2 = os.path.join(HERE, f"_{tag}_inv.png")
@@ -634,6 +785,9 @@ def locate_target_window(title, notes):
         try:
             if winio.activate(title):
                 time.sleep(0.3)
+            else:
+                # 没抢到前台：截图会截到压在它上面的窗口，区域必然是乱的
+                notes.append("目标窗口没能抢到前台，截图可能不是它")
         except Exception:
             pass
         win = winio.client_rect(title)
@@ -644,10 +798,10 @@ def locate_target_window(title, notes):
     return win
 
 
-def layout_ocr_rows(tmp, ox, oy):
+def layout_ocr_rows(tmp, ox, oy, engine="auto"):
     """OCR 整张图，返回换算到屏幕坐标的行与所用引擎。"""
     if ocr_hybrid is not None:
-        rows, _p, used, _why = ocr_hybrid.recognize(tmp, box=None)
+        rows, _p, used, _why = ocr_hybrid.recognize(tmp, box=None, engine=engine)
     else:
         rows, used = ocr_engine.recognize(tmp), "windows"
     shifted = []
@@ -657,6 +811,43 @@ def layout_ocr_rows(tmp, ox, oy):
         except Exception:
             continue
     return shifted, used
+
+
+def _ocr_rows_for(engine, path, scale=2.5):
+    """按引擎选择读图。返回 (rows, used)。
+
+      auto    —— Windows 优先，读不到再 RapidOCR（多数机器的默认）
+      rapid   —— 只用 RapidOCR（多语种模型）
+      windows —— 只用 Windows OCR
+
+    为什么必须有 engine=rapid：Windows OCR 的语言包是**系统级**的
+    （本机只装了 en-US 与 zh-Hans-CN），目标页面非中文时它读出来的是
+    **错的内容**而不是空 —— "读不到才兜底"的逻辑救不了，必须显式换成
+    多语种模型。
+    """
+    rows = []
+    used = "none"
+    if engine == "rapid" and ocr_hybrid is not None:
+        try:
+            rows = ocr_hybrid.rapid_recognize(path) or []
+            if rows:
+                used = "rapid"
+        except Exception as e:
+            log(f"OCR(rapid) 失败: {e}")
+    if not rows and engine != "windows" and ocr_engine is not None:
+        try:
+            rows = ocr_engine.recognize(path, scale=scale)
+            used = "windows"
+        except Exception as e:
+            log(f"OCR(windows) 失败: {e}")
+    if not rows and engine == "auto" and ocr_hybrid is not None:
+        try:
+            rows = ocr_hybrid.rapid_recognize(path) or []
+            if rows:
+                used = "rapid"
+        except Exception as e:
+            log(f"OCR(rapid 兜底) 失败: {e}")
+    return rows, used
 
 
 LAYOUT_COLORS = {"options": (220, 40, 40), "question": (40, 120, 220), "progress": (40, 170, 70),
@@ -735,6 +926,8 @@ class Handler(BaseHTTPRequestHandler):
             "/v1/screenshot": self._screenshot,
             "/v1/ocr": self._ocr,
             "/v1/scroll-capture": self._scroll_capture,
+            "/v1/scroll-to-frame": self._scroll_to_frame,
+            "/v1/scroll-home": self._scroll_home,
             "/v1/act": self._act_envelope,
             "/v1/probe-colors": self._probe_colors,
             "/v1/read-progress": self._read_progress,
@@ -888,8 +1081,9 @@ class Handler(BaseHTTPRequestHandler):
         #   因此：
         #     * 不能把 region 当 box 传给 ocr_hybrid（它会再加一次 → 双重偏移）
         #     * 必须由 rows_to_parsed(rows, ox, oy) 施加偏移
-        if ocr_hybrid is not None and engine in ("auto", "hybrid", "rapid"):
-            rows, _parsed_unused, used, _why = ocr_hybrid.recognize(tmp, box=None)
+        if ocr_hybrid is not None and engine in ("auto", "hybrid", "rapid", "windows"):
+            rows, _parsed_unused, used, _why = ocr_hybrid.recognize(
+                tmp, box=None, engine=("auto" if engine in ("auto", "hybrid") else engine))
             # 剔掉落在「排除区」里的行（典型：all 区把倒计时也框进去了）。
             # 必须在解析**之前**剔 —— 解析器一旦把那串字拼进题干，就补不回来了。
             rows = drop_rows_in_regions(rows, exclude_regions, ox, oy)
@@ -910,6 +1104,13 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 im = None
 
+        # 无序号选项：点击点挪到文字左侧的勾选框上（点文字没反应的页面）
+        if im is not None:
+            try:
+                _apply_option_click_targets(im, parsed, ox, oy)
+            except Exception as e:
+                log(f"选项点击点修正失败：{e}")
+
         return self._send(200, {
             "ok": True,
             "rows": rows,
@@ -928,6 +1129,59 @@ class Handler(BaseHTTPRequestHandler):
             tuple(int(v) for v in region), max_shots=int(req.get("maxShots") or 4)
         )
         return self._send(200, {"ok": True, "parsed": parsed, "meta": meta})
+
+    def _scroll_to_frame(self, req):
+        """滚回滚动补全时的第 N 帧。
+
+        为什么需要：滚动补全会把"滚动后才出现"的选项也读进来（比如页面
+        能滚动时屏幕外的最后一项）。那一项的坐标属于**那一帧**的位置，
+        当前视口里点它必然点空 —— 点之前得先把页面滚回那一帧。
+
+        入参：region（识别区域）、frame（目标帧号，从 0 起）、
+              notches（每帧滚几格，默认与滚动补全一致）
+        """
+        region = req.get("region")
+        if not region:
+            return self._send(400, {"error": "region 必填"})
+        try:
+            import scroll_v2
+        except Exception as e:
+            return self._send(503, {"error": f"滚动模块不可用: {e}"})
+        box = tuple(int(v) for v in region)
+        frame = int(req.get("frame") or 0)
+        notches = int(req.get("notches") or 3)
+        try:
+            # 回到顶部，再滚 frame 帧 —— 与滚动补全的采集顺序一致，
+            # 这样第 N 帧的画面与当初采集时相同，坐标才对得上。
+            scroll_v2._scroll(box, notches=10, up=True)
+            time.sleep(0.3)
+            for _ in range(max(0, frame)):
+                scroll_v2._scroll(box, notches)
+                time.sleep(0.2)
+        except Exception as e:
+            return self._send(503, {"error": f"滚动失败: {e}"})
+        return self._send(200, {"ok": True, "frame": frame})
+
+    def _scroll_home(self, req):
+        """把页面滚回顶部（内容区的起始位置）。
+
+        为什么需要：滚动补全会把页面留在采样的最后一帧（往往是最底下），
+        之后按钮坐标全部漂移、题干也滚出了视口 —— 表现为
+        "点下一题没反应、下一题读不到题号"。
+        页面位置既然是我们自己弄乱的，就该由我们还原。
+        """
+        region = req.get("region")
+        if not region:
+            return self._send(400, {"error": "region 必填"})
+        try:
+            import scroll_v2
+        except Exception as e:
+            return self._send(503, {"error": f"滚动模块不可用: {e}"})
+        try:
+            scroll_v2._scroll(tuple(int(v) for v in region), notches=12, up=True)
+        except Exception as e:
+            return self._send(503, {"error": f"滚动失败: {e}"})
+        return self._send(200, {"ok": True})
 
     def _panic(self, req):
         STATE["paused"] = True
@@ -962,7 +1216,9 @@ class Handler(BaseHTTPRequestHandler):
             restore_windows(hidden)
             return self._send(503, {"error": f"截图失败: {e}"})
         try:
-            view = ZonePreview(shot, regions, check_region_image, tk, Image, ImageTk, ctypes)
+            engine = str(req.get("engine") or "auto")
+            checker = lambda crop, role, tag="chk": check_region_image(crop, role, tag, engine=engine)
+            view = ZonePreview(shot, regions, checker, tk, Image, ImageTk, ctypes)
             out = view.run(timeout_ms)
         finally:
             restore_windows(hidden)
@@ -1057,7 +1313,8 @@ class Handler(BaseHTTPRequestHandler):
         tmp, ox, oy, win = res_cap["tmp"], res_cap["ox"], res_cap["oy"], res_cap["win"]
 
         t0 = time.perf_counter()
-        shifted, used = layout_ocr_rows(tmp, ox, oy)
+        engine = str(req.get("engine") or "auto")
+        shifted, used = layout_ocr_rows(tmp, ox, oy, engine)
         res = layout_mod.detect(shifted)
         # 按钮补读：彩底白字（下一题）、浅色细字（交卷）Windows OCR 常整块漏掉
         try:
@@ -1211,7 +1468,6 @@ class Handler(BaseHTTPRequestHandler):
           是同一个原因 —— 小字号数字必须放大才认得准。
         """
         import re as _re
-        import ocr_engine as _ocr
 
         region = req.get("region")
         if not region:
@@ -1223,21 +1479,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             return self._send(503, {"error": f"截图失败: {e}"})
 
-        rows = []
-        used = "none"
-        try:
-            rows = _ocr.recognize(tmp, scale=3.0)
-            used = "windows"
-        except Exception as e:
-            log(f"timer OCR(windows) 失败: {e}")
-        # Windows 读不到时才找 RapidOCR 兜底 —— 大多数机器上 rapid 是可选的
-        if not rows and ocr_hybrid is not None:
-            try:
-                rows = ocr_hybrid.rapid_recognize(tmp) or []
-                if rows:
-                    used = "rapid"
-            except Exception as e:
-                log(f"timer OCR(rapid) 失败: {e}")
+        rows, used = _ocr_rows_for(str(req.get("engine") or "auto"), tmp, scale=3.0)
 
         text_all = " ".join(str(r.get("text") or "") for r in rows).strip()
         # OCR 常把 ":" 读成全角冒号，统一一下再解析
@@ -1281,7 +1523,9 @@ class Handler(BaseHTTPRequestHandler):
         dpi_aware()
         im = ImageGrab.grab(all_screens=True).convert("RGB")
         out = []
-        for p in points[:64]:
+        # 上限 256：选中态判定要采样整块选项矩形（每个选项 10 个点），
+        # 64 会在多选题上被截断，后面的选项根本没被采到。
+        for p in points[:256]:
             try:
                 x, y = int(p["x"]), int(p["y"])
             except Exception:
@@ -1305,11 +1549,9 @@ class Handler(BaseHTTPRequestHandler):
                 "rgb": [round(rs / n), round(gs / n), round(bs / n)],
             })
         return self._send(200, {"ok": True, "points": out})
-
     def _read_progress(self, req):
         """OCR 读取 progress 区，解析出 "4/72"。翻页验证的唯一可靠依据。"""
         import re as _re
-        import ocr_engine as _ocr
 
         region = req.get("region")
         if not region:
@@ -1318,7 +1560,8 @@ class Handler(BaseHTTPRequestHandler):
         tmp = os.path.join(HERE, "_prog.png")
         im.save(tmp)
         # 小字号数字要放大，否则 OCR 常把 "/" 丢掉
-        rows = _ocr.recognize(tmp, scale=float(req.get("scale") or 3.0))
+        rows, _used = _ocr_rows_for(str(req.get("engine") or "auto"), tmp,
+                                   scale=float(req.get("scale") or 3.0))
         for r in rows:
             text = str(r.get("text") or "")
             m = _re.search(r"(\d+)\s*[/／]\s*(\d+)", text)

@@ -2,11 +2,13 @@
 
 DeepSeek Harness（DSH）的考试辅助插件：识别屏幕或浏览器中的试题，结合题库与大模型给出答案，支持人机协同与全自动作答。
 
-![version](https://img.shields.io/badge/version-0.7.1-blue) ![platform](https://img.shields.io/badge/platform-Windows-lightgrey)
+![version](https://img.shields.io/badge/version-0.7.2-blue) ![platform](https://img.shields.io/badge/platform-Windows-lightgrey)
 
 ## 功能
 
 - **两种通道**：桌面程序走 OCR；网页优先读取页面结构（DOM），读不到再回落 OCR
+- **多语言**：非中英文页面自动改用多语种 OCR 模型（Windows 原生 OCR 的语言包是系统级的，只有装了对应语言才认得）；按钮文案中/英/日多语言识别
+- **选项无序号**：页面上选项前没有 A/B/C/D 时，按版面对齐（左对齐 + 等距）识别出选项组并按顺序赋虚拟字母，模型照常答字母、点击按顺序定位
 - **两种答题页形态**：
   - **单页单题**：一题一页，按「下一题」推进。三层定位——圈选的固定坐标 → 按页面文案现算坐标 → 滚动兜底；前一层失效自动降级
   - **单页多题**：整卷题目挤在一页的长页面（问卷星等）。整页 DOM 只读一次、排队逐题作答，每题滚动定位后点击，不翻页
@@ -29,6 +31,10 @@ DeepSeek Harness（DSH）的考试辅助插件：识别屏幕或浏览器中的�
 | Python  | 3.10+，需要 `Pillow`；可选 `rapidocr-onnxruntime`（OCR 兜底）、`psutil` |
 
 OCR 默认使用 Windows 自带的 OCR 引擎，无需额外安装。
+
+**非中英文页面需要 `rapidocr-onnxruntime`**：Windows 原生 OCR 只认系统装过的语言包
+（缺语言时它会把日文读成汉字部件，表现为"识别出内容但全是错的"），
+多语种模型（PP-OCRv6）在读不到内容时会自动接管。
 
 ## 安装
 

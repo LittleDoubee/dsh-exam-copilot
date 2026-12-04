@@ -14,6 +14,7 @@ import {
 	normalizeNavMode,
 	resolveZones,
 	toRelative,
+	zonesByRole,
 } from '../lib/core/zones.js';
 
 const WIN = { x: 100, y: 50, w: 1000, h: 800 };
@@ -101,4 +102,31 @@ test('mergeDetectedZones: 同为自动来源时取 conf 高者；template 优先
 	);
 	assert.equal(t[0].x, 3);
 	assert.deepEqual(ZONE_SOURCES, ['manual', 'template', 'auto', 'legacy']);
+});
+
+test('zonesByRole：同角色多个区域时按来源可靠性选，不按数组顺序', () => {
+	// 自动识别不覆盖手圈区域 → 配置里会同时存在两个 options。
+	// 真机现场：排在前面的是自动识别的坏区（框在页面标题栏上），
+	// 真正的手圈区（选项区）在后面。旧实现取"第一个"，
+	// 读题范围就完全落空了 —— 表现为"读不到选项、怎么滚都读不全"。
+	const zones = [
+		{ role: 'options', x: 729, y: 311, w: 194, h: 85, source: 'auto' },
+		{ role: 'next', x: 1680, y: 1078, w: 75, h: 36, source: 'auto' },
+		{ role: 'question', x: 782, y: 510, w: 950, h: 153, source: 'manual' },
+		{ role: 'options', x: 780, y: 724, w: 975, h: 303, source: 'manual' },
+	];
+	const m = zonesByRole(zones);
+	assert.equal(m.options.w, 975, '应选手圈的那个 options 区');
+	assert.equal(m.options.h, 303);
+	assert.equal(m.question.w, 950, 'question 只有一个，不受影响');
+	assert.equal(m.next.w, 75);
+});
+
+test('zonesByRole：来源缺失时按手圈优先', () => {
+	// 老配置没有 source 字段（migrateZones 之前），不能因此把 auto 区排前面。
+	const m = zonesByRole([
+		{ role: 'options', x: 1, y: 1, w: 10, h: 10, source: 'auto' },
+		{ role: 'options', x: 2, y: 2, w: 20, h: 20 },
+	]);
+	assert.equal(m.options.w, 20, '没有 source 的按手圈处理');
 });

@@ -26,8 +26,11 @@ from parser import (  # noqa: F401
     CLOCK_TEXT,
     COMPLETION_PUNCT,
     COUNTDOWN,
+    clean_stem_lines,
     split_stem_at_sentence_end,
+    unlabeled_opts,
 )
+from optrows import stem_block, is_fragment  # noqa: F401
 
 LETTER_ONLY = re.compile(r'^[A-Fa-f]$')
 LETTER_HEAD = re.compile(r'^([A-Fa-f])(?:[\s.、．:：]+)?(\S.*)$')
@@ -116,6 +119,9 @@ def parse(rows, ox=0, oy=0):
             letter_lines.append((i, t, l))
         else:
             other.append((i, l))
+    # 振假名行（日文注音）既不是选项也不是题干，先剔掉
+    keep_ids = {id(l) for l in clean_stem_lines([x for _, x in other])}
+    other = [(i, l) for (i, l) in other if id(l) in keep_ids]
 
     # ---- 5a. RapidOCR 形态：字母独立 ----
     if len(letter_lines) >= 2:
@@ -156,11 +162,12 @@ def parse(rows, ox=0, oy=0):
                 "sy": oy + ln["y"] + ln["h"] // 2,
             })
 
-        # 题干 = 未用作选项的段
-        stem_parts = [o["text"] for (oidx, o) in other if oidx not in used]
-        stem_parts.sort(key=lambda t: 0)
         # 题干 = 未用作选项的段。与 v2 同源的断句判据：题干已以完结标点收尾时，
         # 其后粘连的正文不属于题干（RapidOCR 的段序不稳定，粘连段可能排在中间）。
+        # 答题说明的续行（以右括号开头）与碎片行（窗口 chrome 的小字）也不属于题干。
+        stem_parts = [l["text"] for l in clean_stem_lines(
+            [o for (oidx, o) in other if oidx not in used])]
+        stem_parts.sort(key=lambda t: 0)
         stem, _stem_tail = split_stem_at_sentence_end(stem_parts)
         out = {"stem": stem.strip(), "opts": opts, "prog": prog, "qtype": qtype}
         if _stem_tail.strip():
@@ -182,7 +189,21 @@ def parse(rows, ox=0, oy=0):
             expect = chr(ord(expect) + 1)
 
     if not seq:
-        stem, _stem_tail = split_stem_at_sentence_end([l["text"] for l in lines])
+        # 无序号选项：按几何判据找选项块，赋虚拟字母（与 v2 同一份实现）
+        opts, first, missing = unlabeled_opts(lines, ox, oy)
+        if opts:
+            stem_lines = clean_stem_lines(stem_block(lines, first))
+            stem, _stem_tail = split_stem_at_sentence_end([l["text"] for l in stem_lines])
+            out = {"stem": stem.strip(), "opts": opts, "prog": prog, "qtype": qtype,
+                   "_virtual_letters": True}
+            if missing:
+                out["_opt_gap"] = missing
+            if _stem_tail.strip():
+                out["_stem_tail"] = _stem_tail.strip()
+            return out
+
+        stem_lines = clean_stem_lines(lines)
+        stem, _stem_tail = split_stem_at_sentence_end([l["text"] for l in stem_lines])
         out = {"stem": stem.strip(), "opts": [], "prog": prog, "qtype": qtype}
         if _stem_tail.strip():
             out["_stem_tail"] = _stem_tail.strip()

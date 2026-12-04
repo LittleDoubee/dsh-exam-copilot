@@ -204,6 +204,11 @@ def rapid_recognize(path, timeout=90):
     return []
 
 
+def _chars(rows):
+    """OCR 行里的总字数（判断"读到了多少东西"的粗指标）。"""
+    return sum(len(str(r.get("text") or "")) for r in (rows or []))
+
+
 def _opts_insufficient(parsed, expect=None):
     """判断选项解析是否不足，需要兜底。
 
@@ -230,6 +235,11 @@ def _opts_insufficient(parsed, expect=None):
     """
     n = len(parsed.get("opts") or [])
     qtype = parsed.get("qtype") or ""
+
+    # ① 虚拟字母：选项字母不是页面上读来的，是按版面对齐推断的。
+    #    这说明 OCR 本身没读出选项结构，结果的可信度要打折 → 值得换引擎再试。
+    if parsed.get("_virtual_letters"):
+        return True, "virtual_letters"
 
     if n == 0:
         return True, "no_options"
@@ -304,13 +314,44 @@ def _has_embedded_letter(body):
     return bool(_EMBEDDED_LETTER.search(body))
 
 
-def recognize(path, box=None, expect_opts=None, verbose=False):
+def _recognize_forced(engine, path, box):
+    """显式指定引擎时的直读：不比较、不兜底，用户说了算。
+
+    抽出来是为了让 recognize() 保持短 —— 它要同时管三条路径。
+    """
+    if engine == "rapid":
+        rrows = rapid_recognize(path)
+        if not rrows:
+            return [], {"stem": "", "opts": [], "prog": None, "qtype": ""}, "rapid", "rapid_empty"
+        rparsed = P3.parse(rrows, *(box[:2] if box else (0, 0)))
+        return rrows, rparsed, "rapid", "forced"
+    if engine == "windows":
+        rows = ocr_engine.recognize(path, scale=2.5)
+        parsed = P2.parse(rows, *(box[:2] if box else (0, 0)))
+        return rows, parsed, "windows", "forced"
+    return None
+
+
+def recognize(path, box=None, expect_opts=None, verbose=False, engine="auto"):
     """混合识别。
 
     返回 (rows, parsed, engine_used, reason)
       engine_used: "windows" | "rapid" | "windows_fallback"
       reason: 切换原因（空字符串表示未切换）
+
+    engine 决定用哪个引擎：
+      "auto"    —— Windows 优先，选项不足时 Rapid 兜底（默认）
+      "windows" —— 只用 Windows OCR
+      "rapid"   —— 只用 RapidOCR。
+                   Windows OCR 的语言包是系统级的（本机只装了 en-US 与
+                   zh-Hans-CN），遇到非中英文页面它会把字读成汉字部件
+                   （日文实测读出「℃丸0丸」「店员「0、新刊口一少」」），
+                   这时必须绕开它。PP-OCRv6 的识别模型是多语种，日语读得对。
     """
+    forced = _recognize_forced(engine, path, box)
+    if forced is not None:
+        return forced
+
     # ---- 1. Windows OCR ----
     rows = ocr_engine.recognize(path, scale=2.5)
     parsed = P2.parse(rows, *(box[:2] if box else (0, 0)))
@@ -332,6 +373,16 @@ def recognize(path, box=None, expect_opts=None, verbose=False):
     rparsed = P3.parse(rrows, *(box[:2] if box else (0, 0)))
     rneed, rwhy = _opts_insufficient(rparsed, expect_opts)
 
+    # Windows 什么都没读出来、而 Rapid 读到了 → 直接用 Rapid 的结果。
+    # 这一步不能省：后面的「谁的选项结构更合法」比的是**结构**，
+    # 按钮区、题号区这种没有选项的区域两边都是空，比不出高低，
+    # 结果就是空白的 Windows 结果被留下 —— 而 Rapid 其实已经读对了
+    # （实测：粉底的「下一题」按钮，Rapid 读出「下一题」，被丢掉后自检永远不过）。
+    if not rows and rrows:
+        if verbose:
+            print("  [hybrid] Windows 没读到内容，改用 RapidOCR 结果")
+        return rrows, rparsed, "rapid", why + "|windows_empty"
+
     # ── 谁更好用谁 ─────────────────────────────────────────
     #
     # 旧判据是「选项数更多就更优」，这是**错的**。
@@ -348,52 +399,61 @@ def recognize(path, box=None, expect_opts=None, verbose=False):
     #   ② 每项都有正文（空正文的是噪声）
     #   ③ 且数量确实更多
     # 三者全满足才换。否则宁可沿用 Windows。
-    def _quality(p):
-        """返回 (是否结构合法, 有效选项数)。
+    return _pick_engine(rows, parsed, rrows, rparsed, why, verbose)
 
-        判据来自一组真实反例，每条对应一个具体错误形态：
 
-          形态 A（RapidOCR 多出假选项）：
-            页面上「判断题」标签的边框被认成字母 B，
-            该行的几何是 x=64 y=2 w=10 h=5 —— **10x5 的碎块**，
-            而真实字母是 x=41 y=149 w=18 h=18。
-            → 用尺寸判据（见下）筛掉。
+def _quality(p):
+    """返回 (是否结构合法, 有效选项数)。
 
-          形态 B（Windows 漏行被拼进上一项）：
-            漏掉 B 行，把下一行残渣 "00" 拼进 A → opts=[A:'正确00']
-            → 用"中文+尾部两位纯数字"判据筛掉。
+    判据来自一组真实反例，每条对应一个具体错误形态：
 
-          形态 C（正常）：
-            opts=[A:'正确', B:'错误'] → 合法
-        """
-        opts = p.get("opts") or []
-        if not opts:
+      形态 A（RapidOCR 多出假选项）：
+        页面上「判断题」标签的边框被认成字母 B，
+        该行的几何是 x=64 y=2 w=10 h=5 —— **10x5 的碎块**，
+        而真实字母是 x=41 y=149 w=18 h=18。
+        → 用尺寸判据（见下）筛掉。
+
+      形态 B（Windows 漏行被拼进上一项）：
+        漏掉 B 行，把下一行残渣 "00" 拼进 A → opts=[A:'正确00']
+        → 用"中文+尾部两位纯数字"判据筛掉。
+
+      形态 C（正常）：
+        opts=[A:'正确', B:'错误'] → 合法
+    """
+    opts = p.get("opts") or []
+    if not opts:
+        return False, 0
+    # ① 字母必须从 A 起连续
+    letters = [str(o.get("letter") or "").upper() for o in opts]
+    expected = [chr(ord("A") + i) for i in range(len(letters))]
+    if letters != expected:
+        return False, 0
+    # ② 每项都必须有正文
+    if any(not str(o.get("text") or "").strip() for o in opts):
+        return False, 0
+    # ③ 选项锚点不能是碎块。
+    #    parser 给的 sx/sy 是字母位置，但拿不到宽高；这里改用
+    #    opts 上如果带 _w/_h（parser 会附）就判，否则跳过。
+    for o in opts:
+        w = o.get("_w")
+        h = o.get("_h")
+        if w is not None and h is not None and (w < 10 or h < 10):
+            return False, 0  # 字母框太小 → 是噪声
+    # ④ 正文不能被"上一项漏行"污染（"正确00"）。
+    import re as _re
+
+    for o in opts:
+        body = str(o.get("text") or "").strip()
+        if _re.search(r"[\u4e00-\u9fa5]\d{2,}$", body):
             return False, 0
-        # ① 字母必须从 A 起连续
-        letters = [str(o.get("letter") or "").upper() for o in opts]
-        expected = [chr(ord("A") + i) for i in range(len(letters))]
-        if letters != expected:
-            return False, 0
-        # ② 每项都必须有正文
-        if any(not str(o.get("text") or "").strip() for o in opts):
-            return False, 0
-        # ③ 选项锚点不能是碎块。
-        #    parser 给的 sx/sy 是字母位置，但拿不到宽高；这里改用
-        #    opts 上如果带 _w/_h（parser 会附）就判，否则跳过。
-        for o in opts:
-            w = o.get("_w")
-            h = o.get("_h")
-            if w is not None and h is not None and (w < 10 or h < 10):
-                return False, 0  # 字母框太小 → 是噪声
-        # ④ 正文不能被"上一项漏行"污染（"正确00"）。
-        import re as _re
+    return True, len(opts)
 
-        for o in opts:
-            body = str(o.get("text") or "").strip()
-            if _re.search(r"[\u4e00-\u9fa5]\d{2,}$", body):
-                return False, 0
-        return True, len(opts)
 
+def _pick_engine(rows, parsed, rrows, rparsed, why, verbose=False):
+    """两边的 OCR 结果都在时，挑更好的那份。返回 (rows, parsed, used, reason)。
+
+    抽出来是为了让 recognize() 保持短 —— 它要同时管三条路径。
+    """
     w_ok, w_n = _quality(parsed)
     r_ok, r_n = _quality(rparsed)
 
@@ -401,6 +461,19 @@ def recognize(path, box=None, expect_opts=None, verbose=False):
         if verbose:
             print(f"  [hybrid] RapidOCR 更优：结构合法且 {r_n} 个选项（Windows {w_n}）")
         return rrows, rparsed, "rapid", why
+
+    # 两侧都没有字母选项时（页面上的选项没有序号），「谁的选项结构更合法」
+    # 这个判据整体失效 —— 两边 opts 都是空，比不出高低。
+    # 这时改比**读到的字数**：Windows 用中文引擎读日文会把字压成零碎部件，
+    # 字数明显偏少（实测同一页 84 字 vs 131 字）；Rapid 的多语种模型读得对。
+    # 两侧都是虚拟字母推断时同理 —— 那更说明 OCR 没读出结构。
+    both_virtual = bool(parsed.get("_virtual_letters")) and bool(rparsed.get("_virtual_letters"))
+    if both_virtual or (not r_ok and not w_ok):
+        w_chars, r_chars = _chars(rows), _chars(rrows)
+        if r_chars >= 60 and r_chars >= w_chars * 1.3:
+            if verbose:
+                print(f"  [hybrid] 两侧都没读出字母选项，Rapid 读到的字数明显更多（{r_chars} vs {w_chars}）")
+            return rrows, rparsed, "rapid", why + "|more_text"
 
     if verbose:
         print(f"  [hybrid] RapidOCR 不可用为优(r_ok={r_ok},r_n={r_n} vs w_ok={w_ok},w_n={w_n})，沿用 Windows")

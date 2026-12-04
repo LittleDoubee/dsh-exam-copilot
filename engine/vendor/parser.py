@@ -10,6 +10,9 @@
 """
 import re
 
+from optrows import find_unlabeled_options, drop_ruby_lines, drop_blank_continuation, stem_block, is_fragment, is_multi_block_row
+from btnwords import match_role, match_role_loose
+
 # 选项字母：只认大写 A-F，但 OCR 会把 C 认成小写 c / 全角 Ｃ。
 # 若不归一，C 选项会整条丢失 → 字母断号 → 触发 RapidOCR 兜底 → 单题从 842ms 涨到 5.4s。
 LETTER_ONLY = re.compile(r'^([A-Fa-f])$')
@@ -269,7 +272,23 @@ def parse(rows, ox=0, oy=0):
             dropped.append(item[1])
 
     if not seq:
-        stem, _stem_tail = split_stem_at_sentence_end([l["text"] for l in lines])
+        # 页面上的选项可能没有字母前缀（很多日文考试页就是纯文字选项）。
+        # 按几何判据找选项块，按顺序赋虚拟字母：模型照常答 A/B/C/D，
+        # 点击时用这个顺序索引回原坐标，页面上没有字母也不影响。
+        opts, first, missing = unlabeled_opts(lines, ox, oy)
+        if opts:
+            stem_lines = clean_stem_lines(stem_block(lines, first))
+            stem, _stem_tail = split_stem_at_sentence_end([l["text"] for l in stem_lines])
+            out = {"stem": stem.strip(), "opts": opts, "prog": prog, "qtype": qtype,
+                   "_virtual_letters": True}
+            if missing:
+                out["_opt_gap"] = missing
+            if _stem_tail.strip():
+                out["_stem_tail"] = _stem_tail.strip()
+            return out
+
+        stem_lines = clean_stem_lines(lines)
+        stem, _stem_tail = split_stem_at_sentence_end([l["text"] for l in stem_lines])
         out = {"stem": stem.strip(), "opts": [], "prog": prog, "qtype": qtype}
         if _stem_tail.strip():
             out["_stem_tail"] = _stem_tail.strip()
@@ -278,9 +297,11 @@ def parse(rows, ox=0, oy=0):
         return out
 
     first = seq[0][0]
-    # 题干 = 首个选项字母行之前的全部行。这些行里可能混着被同一识别区框进来的
-    # 选项正文（题干已以问号收尾，其后那截不属于题干），按行边界切掉。
-    stem, _stem_tail = split_stem_at_sentence_end([l["text"] for l in lines[:first]])
+    # 题干 = 首个选项字母行之前、**紧邻**选项的那一段行。
+    # 只取紧邻的一段：页面顶部的窗口标题栏/chrome 离正文有断层，
+    # 把它们一起当题干，题干就带上乱码（实测日文应用顶栏读成「工 1 7 C 1 V 1」）。
+    stem_lines = clean_stem_lines(stem_block(lines, first))
+    stem, _stem_tail = split_stem_at_sentence_end([l["text"] for l in stem_lines])
 
     # ---- 5. 归并选项（含多行续行）----
     opts = []
@@ -296,6 +317,8 @@ def parse(rows, ox=0, oy=0):
             # 字母圆圈中心：字母行 x 是圆圈左缘，+20 落在圆内；y 取行中
             "sx": ox + head["x"] + 20,
             "sy": oy + head["y"] + head["h"] // 2,
+            # 来自第几帧（滚动补全时）：不在当前帧的选项，点它之前要先滚回去
+            "_frame": int(head.get("_frame") or 0),
         })
 
     out = {"stem": stem.strip(), "opts": opts, "prog": prog, "qtype": qtype}
@@ -309,8 +332,80 @@ def parse(rows, ox=0, oy=0):
     return out
 
 
+def clean_stem_lines(lines):
+    """题干用行：剔掉振假名（日文注音）、答题说明的续行、碎片行、多块标签行。
+
+    碎片行 = 又扁又窄（w≤40 且 h≤18）：窗口 chrome 上的小字/图标被 OCR
+    读成「工 1 7 C 1 V 1」这一串，它们离正文很近、几何上分不开，
+    但宽度只有 8~24px —— 靠宽度剔掉。
+    多块行 = 同一水平线上摆着几个分离的小块（题型标签、题号、按钮）——
+    正文是一整块长文本，用这个把标签行剔掉而不必知道它写了什么词。
+    注意只能在这里滤：选项的字母行（A/B，w=9 h=11）同样是扁窄的，
+    在整个行集上滤会把选项一起滤掉。
+    """
+    out = drop_blank_continuation(drop_ruby_lines(lines))
+    out = [l for l in out if not is_fragment(l)]
+    return [l for l in out if not is_multi_block_row(l, out)]
+
+
+def unlabeled_opts(lines, ox=0, oy=0):
+    """无序号选项块 → 选项列表（虚拟字母 A、B…）。
+
+    返回 (opts, 首个选项行在 lines 里的下标, 疑似漏读位置)；
+    找不到返回 ([], -1, [])。
+
+    第三个返回值是"疑似漏读"：选项之间的间距本该是齐的，
+    某一处间距明显更大，说明中间少了一项（OCR 漏读，或那一项在屏幕外）。
+    """
+    found = find_unlabeled_options(lines)
+    if not found:
+        return [], -1, []
+    idx_of = {id(l): i for i, l in enumerate(lines)}
+    first = idx_of[id(found[0][0])]
+    opts = []
+    for k, (l, letter) in enumerate(found):
+        stop = found[k + 1][0]["y"] if k + 1 < len(found) else None
+        body = l["text"]
+        for l2 in lines[idx_of[id(l)] + 1:]:
+            if stop is not None and l2["y"] >= stop:
+                break
+            # 续行也要够宽：OCR 把一行读成两段时，中间那块碎片很窄，
+            # 并进正文会让选项正文多出乱码。
+            if int(l2.get("w") or 0) < max(1, int(l.get("w") or 0)) / 2:
+                continue
+            body += l2["text"]
+        opts.append({
+            "letter": letter,
+            "text": body.strip(),
+            # 点击点落在选项正文上（没有字母圆圈可点），
+            # 横向取正文左侧 20px 以内，纵向取行中。
+            "sx": ox + l["x"] + min(20, max(4, l["w"] // 2)),
+            "sy": oy + l["y"] + l["h"] // 2,
+            # 选项行的矩形（屏幕坐标）：点击点可能要挪到文字左侧的勾选框上，
+            # 引擎侧要靠它去图里找那个方框。
+            "rx": ox + l["x"],
+            "ry": oy + l["y"],
+            "rw": l["w"],
+            "rh": l["h"],
+            # 来自第几帧（滚动补全时）：不在当前帧的选项，点它之前要先滚回去
+            "_frame": int(l.get("_frame") or 0),
+        })
+    # 间距不齐 → 中间漏了一项
+    gaps = []
+    for k in range(1, len(found)):
+        gaps.append(found[k][0].get("y", 0) - found[k - 1][0].get("y", 0))
+    missing = []
+    if len(gaps) >= 2:
+        med = sorted(gaps)[len(gaps) // 2]
+        if med > 0:
+            for k, g in enumerate(gaps):
+                if g > med * 1.6:
+                    missing.append(k + 1)
+    return opts, first, missing
+
+
 def find_next_button(rows, ox=0, oy=0, h=None):
-    """找「下一题」按钮坐标。"""
+    """找「下一题」按钮坐标（词表含日文与繁体写法）。"""
     if h is None:
         h = max((r["y"] + r["h"] for r in rows), default=0)
     cands = []
@@ -318,9 +413,9 @@ def find_next_button(rows, ox=0, oy=0, h=None):
         t = (r.get("text") or "").replace(" ", "")
         if not t or r["y"] < h * 0.75:
             continue
-        if "下一题" in t and "上一题" not in t:
+        if match_role_loose(t, "next") and not match_role_loose(t, "prev"):
             return (ox + r["x"] + r["w"] // 2, oy + r["y"] + r["h"] // 2)
-        if "下一题" in t and "上一题" in t:
+        if match_role_loose(t, "next") and match_role_loose(t, "prev"):
             return (ox + r["x"] + int(r["w"] * 0.78), oy + r["y"] + r["h"] // 2)
         if "下" in t:
             cands.append(r)
@@ -331,7 +426,7 @@ def find_next_button(rows, ox=0, oy=0, h=None):
 
 
 def find_prev_button(rows, ox=0, oy=0, h=None):
-    """找「上一题」按钮坐标。"""
+    """找「上一题」按钮坐标（词表含日文与繁体写法）。"""
     if h is None:
         h = max((r["y"] + r["h"] for r in rows), default=0)
     cands = []
@@ -339,7 +434,7 @@ def find_prev_button(rows, ox=0, oy=0, h=None):
         t = (r.get("text") or "").replace(" ", "")
         if not t or r["y"] < h * 0.75:
             continue
-        if "上一题" in t and "下一题" not in t:
+        if match_role_loose(t, "prev") and not match_role_loose(t, "next"):
             return (ox + r["x"] + r["w"] // 2, oy + r["y"] + r["h"] // 2)
         if "上" in t:
             cands.append(r)

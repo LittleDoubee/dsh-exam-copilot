@@ -54,6 +54,45 @@ def click(x, y):
     return 0
 
 
+def force_foreground(h):
+    """把窗口真正抢到前台，返回是否成功。
+
+    为什么必须这么做：SetForegroundWindow 在"别人刚活动过"时会被前台锁
+    （foreground lock）挡掉，调用静默失败。窗口没到前台，紧接着的截图
+    截到的就是压在它上面的那个窗口 —— 表现是"自动识别出来的区域全是乱的"，
+    而且每次还不一样（取决于当时谁在前台）。
+
+    解法：把自己挂到前台线程上（AttachThreadInput）再抢，
+    这是 Windows 上绕过前台锁的标准做法。
+    """
+    u32 = ctypes.windll.user32
+    k32 = ctypes.windll.kernel32
+    if u32.GetForegroundWindow() == h:
+        return True
+    cur = k32.GetCurrentThreadId()
+    fg = u32.GetForegroundWindow()
+    target = u32.GetWindowThreadProcessId(fg, None) if fg else cur
+    attached = False
+    try:
+        u32.AttachThreadInput(cur, target, True)
+        attached = True
+    except Exception:
+        pass
+    try:
+        u32.BringWindowToTop(h)
+        u32.SetForegroundWindow(h)
+        u32.SetActiveWindow(h)
+    except Exception:
+        pass
+    finally:
+        if attached:
+            try:
+                u32.AttachThreadInput(cur, target, False)
+            except Exception:
+                pass
+    return u32.GetForegroundWindow() == h
+
+
 def activate(title_part):
     """按标题片段激活窗口（自绘窗口失焦会暂停渲染，截图前必须先激活）。"""
     make_dpi_aware()
@@ -78,9 +117,14 @@ def activate(title_part):
     if not found:
         return False
     h = found[0]
-    u32.ShowWindow(h, 9)          # SW_RESTORE
-    u32.SetForegroundWindow(h)
-    return True
+    # 只有最小化的窗口才需要 SW_RESTORE：对**已最大化**的窗口调用 SW_RESTORE
+    # 会把它还原成普通大小（表现为「点一下自动识别，网页从最大化缩回去了」）。
+    # 非最小化时用 SW_SHOW：只把它带到前台，不动大小与位置。
+    if u32.IsIconic(h):
+        u32.ShowWindow(h, 9)      # SW_RESTORE：最小化 → 恢复
+    else:
+        u32.ShowWindow(h, 5)      # SW_SHOW：保持当前大小（最大化仍是最大化）
+    return force_foreground(h)
 
 
 def _rect_of(h):
