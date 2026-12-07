@@ -17,13 +17,26 @@
 import re
 
 from optrows import find_unlabeled_options, drop_ruby_lines, drop_blank_continuation, is_fragment
+try:
+    from btnwords import match_role as _btn_match_role
+except Exception:  # vendor 路径不在时退化为 None，走下面的内置兜底
+    _btn_match_role = None
 
 # 选项字母与正文之间的分隔符：句点（半角/全角）、顿号、冒号、间隔号族，以及空白。
 # OCR 经常把字母后的点读成间隔号（·），这一族不收进来就会整组选项漏判，
 # 连带题干区也定位不到（题干依赖选项块的位置）。
 OPT_RE = re.compile(r"^\s*[\(（]?([A-Ha-h])[\)）]?\s*[\.．、:：·‧•\s]+\S|^\s*[\(（]([A-Ha-h])[\)）]\s*\S")
 PROG_RE = re.compile(r"第\s*\d+\s*[题道]|(?<!\d)\d{1,3}\s*/\s*\d{1,3}(?!\d)")
-TIMER_RE = re.compile(r"剩余时间|倒计时|(?<!\d)\d{1,2}\s*[:：∶]\s*\d{2}(\s*[:：∶]\s*\d{2})?(?!\d)")
+# 倒计时形态（真机都见过）：
+#   ① 中文标签「剩余时间」「倒计时行情」
+#   ② 冒号式 32:43 / 32 : 43 / 00:32:43（全角、半角、复合名冒号 ∶）
+#   ③ 中文单位 44分45秒 / 5分3秒 —— Windows OCR 常把冒号读成「分/秒」或干脆
+#      把彩底白字的数字读成中文单位，纯冒号正则抓不到
+TIMER_RE = re.compile(
+    r"剩余时间|倒计时|剩余\s*\d"
+    r"|(?<!\d)\d{1,2}\s*[:：∶]\s*\d{2}(\s*[:：∶]\s*\d{2})?(?!\d)"
+    r"|(?<!\d)\d{1,3}\s*分\s*\d{1,2}\s*秒?(?!\d)"
+)
 NAV_RE = re.compile(r"上一题|下一题|提交|交卷|标记|跳过")
 QNUM_RE = re.compile(r"^\s*\d{1,3}\s*[\.．、]\s*\S")
 QTYPE_RE = re.compile(r"单选|多选|判断|填空")
@@ -163,12 +176,50 @@ def _option_block(rows):
     return block, opt_rows
 
 
+def _nav_match(text, role):
+    """按钮词匹配：优先用 btnwords 的成熟判据（去空格、不限长，支持日文/繁体）。
+
+    为什么不能自己写 re.search('下一题') + len<=8：
+      OCR 常在字间插空格（"下 一 题"），或在按钮上叠一行小字
+      （"下一题（按回车继续）"）。这两种都是真机常见形态，长度也不固定。
+      而 reread_buttons 用的就是 btnwords.match_role —— 两处判据不一致，
+      就会出现「补读读到了但版面识别不认」的漏检。
+    """
+    if _btn_match_role is not None:
+        return _btn_match_role(text, role)
+    # 兜底：vendor 不可用时，至少做到去空格 + 按前两字匹配
+    t = re.sub(r"\s+", "", str(text or ""))
+    for w in ("下一题", "次の", "次へ"):
+        if role == "next" and w in t:
+            return w
+    for w in ("上一题", "前の", "前へ"):
+        if role == "prev" and w in t:
+            return w
+    for w in ("交卷", "提交", "提出", "送信"):
+        if role == "submit" and w in t:
+            return w
+    return None
+
+
+# 正文里出现「下一题」这类字样时不能当成按钮：按钮是短标签，
+# 而正文行通常很长。这个上限比原来的 8 宽一截（容下「下一题（按回车继续）」），
+# 同时仍能把「下一题的答案应该选 A」这类整句正文排除掉。
+NAV_MAX_CHARS = 20
+
+
 def _detect_nav(rows, used):
     """按钮：角色与 zones.js 对齐（next / prev / submit），每个只取第一个匹配。"""
     nav_rows = []
     out = []
-    for role, pat in (("next", r"下一题"), ("prev", r"上一题"), ("submit", r"交卷|提交")):
-        hit = [r for r in rows if id(r) not in used and re.search(pat, r["text"]) and len(r["text"]) <= 8]
+    for role in ("next", "prev", "submit"):
+        hit = []
+        for r in rows:
+            if id(r) in used:
+                continue
+            if len(r["text"]) > NAV_MAX_CHARS:
+                continue
+            if _nav_match(r["text"], role):
+                hit.append(r)
         if hit:
             out.append({"role": role, **_box(hit[:1], pad=2), "conf": 0.7})
             used.add(id(hit[0]))
@@ -256,10 +307,30 @@ def detect(rows, frame=None):
 
     timer_rows = [r for r in rows if id(r) not in used and TIMER_RE.search(r["text"])]
     if timer_rows:
+        # 关键：倒计时在页面上常被 OCR 拆成两个框 ——「剩余时间」一个、「44：45」另一个。
+        # 只框第一行会得到一个宽 91px 的窄条，右边界刚好在时间数字左边一点，
+        # 运行期读这个区域只能读到「剩余时间」四个字、读不到时间本身，
+        # 于是「倒计时区域没识别出来」看起来像是漏检。
+        # 所以要把同一视觉行、紧邻右侧的兄弟行一起并进来。
         r = timer_rows[0]
+        y_tol = max(r["h"], 12) * 0.8
+        group = [r]
+        for other in rows:
+            if other is r or id(other) in used:
+                continue
+            # 同一行：纵向中心接近
+            if abs((other["y"] + other["h"] / 2) - (r["y"] + r["h"] / 2)) > y_tol:
+                continue
+            # 必须在右侧且不远离（同一横条内的标签+数字）
+            if other["x"] < r["x"] + r["w"] - 1:
+                continue
+            if other["x"] - (r["x"] + r["w"]) > max(r["h"] * 6, 80):
+                continue
+            group.append(other)
         is_cn = "剩余" in r["text"] or "倒计时" in r["text"]
-        zones.append({"role": "timer", **_box([r]), "conf": 0.8 if is_cn else 0.6})
-        used.add(id(r))
+        for g in group:
+            used.add(id(g))
+        zones.append({"role": "timer", **_box(group), "conf": 0.8 if is_cn else 0.6})
 
     prog_rows = [r for r in rows if id(r) not in used and PROG_RE.search(r["text"])]
     if prog_rows:

@@ -817,5 +817,109 @@ class MultiLangButtons(unittest.TestCase):
         self.assertEqual(hit[0], 1500 + 90 // 2)
 
 
+class NavDetection(unittest.TestCase):
+    """按钮识别：真机 OCR 文本形态必须都能落到 next / prev / submit。
+
+    背景（真实截图 engine/_layout.png 复现）：
+      Windows OCR 读不到蓝底白字的「下一题」，靠 reread_buttons 用 RapidOCR 补读；
+      而版面识别的 _detect_nav 用的是 re.search('下一题') + len<=8，
+      与补读的判据（btnwords.match_role：去空格、不限长）不一致 ——
+      补读读到了也认不出。这里锁住三种真机形态。
+    """
+
+    def _roles(self, rows):
+        res = layout.detect(rows)
+        return [z["role"] for z in res["zones"]]
+
+    def _base(self):
+        # 最小可用页面：有选项块，detect 才会继续往下判 nav
+        return [
+            _row("1. 根据《印刷业管理条例》，下列说法正确的是：", 40, 80, 600),
+            _row("A. 印刷经营许可证", 40, 130, 400),
+            _row("B. 出版物经营许可证", 40, 165, 400),
+        ]
+
+    def test_next_plain(self):
+        """最朴素形态：下一题。"""
+        self.assertIn("next", self._roles(self._base() + [_row("下一题", 700, 400, 120)]))
+
+    def test_next_with_spaces(self):
+        """OCR 在字间插空格：「下 一 题」。
+
+        原判据 re.search('下一题') 对带空格的文本直接失败。
+        """
+        self.assertIn("next", self._roles(self._base() + [_row("下 一 题", 700, 400, 120)]))
+
+    def test_next_with_trailing_hint(self):
+        """按钮上叠了行小字，总长超过原来的 8 字上限。"""
+        self.assertIn("next", self._roles(self._base() + [_row("下一题（按回车继续）", 700, 400, 220)]))
+
+    def test_next_with_arrow(self):
+        """按钮带箭头装饰。"""
+        self.assertIn("next", self._roles(self._base() + [_row("下一题 ▶", 700, 400, 140)]))
+
+    def test_prev_still_works(self):
+        """prev 不能因为改判据而退化。"""
+        self.assertIn("prev", self._roles(self._base() + [_row("上一题", 700, 400, 120)]))
+
+    def test_long_body_text_not_treated_as_button(self):
+        """正文里出现「下一题」不能误判成按钮（防止放宽后误检）。
+
+        真机上题干/解析里常有「下一题答案选 A」这类整句，
+        它们不是按钮，框了会点到错误位置。
+        """
+        roles = self._roles(self._base() + [
+            _row("下一题答案应该选 A，因为印刷经营需要许可证", 40, 300, 700),
+        ])
+        self.assertNotIn("next", roles)
+
+
+class TimerDetection(unittest.TestCase):
+    """倒计时区域：必须把「剩余时间」和后面的时间数字框进同一个区域。
+
+    背景（真实截图复现）：
+      页面上「剩余时间」与「44：45」是两个独立的 OCR 框。
+      原来只框第一行，得到一个宽 91px 的窄条，右边界在时间数字左侧 21px ——
+      运行期读该区域只能读到「剩余时间」四个字，读不到时间。
+    """
+
+    def _base(self):
+        return [
+            _row("1. 题目正文内容足够长了吧", 40, 80, 600),
+            _row("A. 选项一", 40, 130, 400),
+            _row("B. 选项二", 40, 165, 400),
+        ]
+
+    def _timer(self, rows):
+        res = layout.detect(rows)
+        return next((z for z in res["zones"] if z["role"] == "timer"), None)
+
+    def test_timer_merges_label_and_clock(self):
+        """标签与时间分开成两行时，timer 区域必须同时覆盖两者。"""
+        label = _row("剩余时间", 1794, 242, 83, 20)
+        clock = _row("44：45", 1902, 244, 60, 16)
+        z = self._timer(self._base() + [label, clock])
+        self.assertIsNotNone(z, "必须识别出 timer")
+        right = z["x"] + z["w"]
+        self.assertGreaterEqual(right, clock["x"], f"timer 右边界 {right} 没覆盖到时间数字起点 {clock['x']}")
+        self.assertLessEqual(z["x"], label["x"], "timer 左边界要覆盖标签")
+
+    def test_timer_single_combined_line(self):
+        """标签与时间被 OCR 读成一行时也要正常。"""
+        z = self._timer(self._base() + [_row("剩余时间44:45", 1794, 242, 200, 20)])
+        self.assertIsNotNone(z)
+
+    def test_timer_fullwidth_and_plain_colon(self):
+        """全角冒号与半角冒号都算。"""
+        for txt in ("剩余时间 44：45", "剩余时间 44:45", "倒计时 00:32:43"):
+            with self.subTest(txt=txt):
+                self.assertIsNotNone(self._timer(self._base() + [_row(txt, 1794, 242, 200, 20)]))
+
+    def test_timer_chinese_units(self):
+        """中文单位「44分45秒」也是真机常见读法。"""
+        self.assertIsNotNone(self._timer(self._base() + [_row("剩余时间 44分45秒", 1794, 242, 220, 20)]))
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

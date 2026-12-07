@@ -133,24 +133,37 @@ test('圈选后立刻截图（不等用户再点预览）', () => {
 	const body = src.slice(i, i + 3000);
 	assert.match(body, /screen\.previewCached/, '选完区名后必须立刻截图');
 	assert.match(body, /setPreview\(/, '截图要存进预览状态');
-	assert.match(body, /setPreviewPath\(/, '要记住文件路径给自检复用');
+	assert.match(body, /setPreviewInfo\(/, '要记住这次截图对应的区域与尺寸');
+	// previewPath 已随面板预览一并删除：它写进去后从没有人读，
+	// 全屏预览走 zones.preview 自己截屏，不依赖这个 state。
+	assert.ok(!/setPreviewPath/.test(src), 'previewPath 应已彻底删除（只写不读的死 state）');
 });
 
-test('识别范围与预览已移进「配置自检」块', () => {
+test('自检块与面板预览均已删除：全屏预览是唯一自检入口', () => {
+	// 本用例原为「识别范围与预览已移进「配置自检」块」，
+	// 但那个块已被彻底删除（两套并行自检 UI 合并为一）；
+	// 面板预览随后也因「严格子集」被删。这里断言新结构真实存在。
 	const src = client();
-	const iSelf = src.indexOf("'配置自检（只识别，不操作）'");
-	assert.ok(iSelf > 0, '必须有自检块');
 
-	// 取自检块之后的一大段，里面应该能找到识别范围下拉
-	const after = src.slice(iSelf, iSelf + 12000);
-	assert.match(after, /__all__/, '自检块里应有「全部识别范围」选项');
-	assert.match(after, /previewRole/, '自检块里应有识别范围选择');
-	assert.match(after, /面板预览/, '自检块里应有面板预览按钮');
+	// 1) 旧的自检块与面板预览必须彻底消失
+	assert.equal(src.indexOf('配置自检'), -1, '「配置自检」块应按要求删除');
+	assert.equal(src.indexOf('dshec_tabZones_part3'), -1, '配套的分片函数应一并删除');
+	assert.equal(src.indexOf('doReadOnly'), -1, '「开始识别」动作应一并删除');
+	assert.equal(src.indexOf('doPreview'), -1, 'doPreview 应已删除，不得留悬空引用');
+	assert.equal(src.indexOf('面板预览'), -1, '「面板预览」按钮与文案均应删除');
 
-	// 反向确认：圈选按钮紧邻区域不该再有识别范围下拉
+	// 2) 全屏预览必须保留，且就在圈选那一行
 	const iPick = src.indexOf("label: '圈选一块区域'");
+	assert.ok(iPick > 0, '必须有圈选按钮');
 	const near = src.slice(iPick, iPick + 1500);
-	assert.ok(!/全部识别范围/.test(near), '圈选按钮下方不该再有识别范围下拉（已移走）');
+	assert.match(near, /全屏预览/, '全屏预览应在圈选按钮同一行');
+	assert.match(near, /doFullPreview/, '全屏预览仍走 doFullPreview 调用链');
+
+	// 3) 引导文案改为指向全屏预览
+	assert.ok(
+		/框对不对、OCR 读得对不对，都用上面的「全屏预览」看/.test(src),
+		'应有引导用户去「全屏预览」做自检的文案'
+	);
 });
 
 /* ── 5. 刷新按钮 ───────────────────────────────── */
