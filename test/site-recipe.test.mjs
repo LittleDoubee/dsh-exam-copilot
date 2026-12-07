@@ -164,7 +164,15 @@ test('RecipeStore：空 key 不写入（避免脏数据）', () => {
 });
 
 test('RecipeStore：写入失败不抛异常（只读目录/无权限场景）', () => {
-	const store = new RecipeStore('/definitely/not/a/writable/path/recipes.json');
+	// 拿一个普通文件当父目录：save() 里的 mkdir -p 必然失败，且不依赖盘符或权限。
+	// 不能用 "/xxx" 这类 POSIX 风格绝对路径 —— Windows 上会被解析成当前驱动器根
+	// （如 D:\xxx），而 save() 是先建目录再写文件，落盘虽失败但目录树会真的留下。
+	const dir = mkdtempSync(join(tmpdir(), 'dshec-recipe-'));
+	const blocker = join(dir, 'blocker');
+	writeFileSync(blocker, '');
+	const store = new RecipeStore(join(blocker, 'sub', 'recipes.json'));
+	assert.equal(store.save(), false, '父路径是文件，落盘必须失败');
 	assert.doesNotThrow(() => store.recordSuccess('s', { key: 'a' }));
 	assert.equal(store.best('s')?.key, 'a', '落盘失败也不影响内存中的库');
+	rmSync(dir, { recursive: true, force: true });
 });

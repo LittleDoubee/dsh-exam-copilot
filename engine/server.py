@@ -411,18 +411,24 @@ def _log_stem_tail(parsed):
         log(f"题干末尾切出粘连文本（{len(tail)} 字）：{tail[:40]}")
 
 
-def rows_to_parsed(rows, ox, oy, engine_used):
-    """按 OCR 引擎选择解析器 —— 这一步不能混用（v2/v3 逻辑不同）。"""
+def rows_to_parsed(rows, ox, oy, engine_used, silent_log=False):
+    """按 OCR 引擎选择解析器 —— 这一步不能混用（v2/v3 逻辑不同）。
+
+    silent_log=True 供自检调用：解析只为展示题号/题型，
+    不应把 _log_stem_tail 的运行期诊断日志写进日志。
+    """
     if engine_used == "rapid" and parser_v3 is not None:
         try:
             parsed = parser_v3.parse(rows, ox, oy)
-            _log_stem_tail(parsed)
+            if not silent_log:
+                _log_stem_tail(parsed)
             return parsed
         except Exception as e:
             log(f"parser_v3 失败，回落 v2: {e}")
     if P2 is not None:
         parsed = P2.parse(rows, ox, oy)
-        _log_stem_tail(parsed)
+        if not silent_log:
+            _log_stem_tail(parsed)
         return parsed
     return {"stem": "", "opts": [], "prog": None, "qtype": ""}
 
@@ -500,6 +506,13 @@ def reread_buttons(img_path, rows, res, ox=0, oy=0):
                 continue
             if dup(x, y, w, h):
                 continue
+            # 关键：三轮变体（invert / contrast / rapid）都会往 found 里写，
+            # 而各轮对同一按钮的识别率并不相同 ——
+            # 同一条横带上：反色图能读到「下一题」，rapid 却读成「一题」。
+            # 若允许后面的轮次覆盖前面的，最终留下的反而是读残的那一份。
+            # 所以同一个 role 只接受第一次成功的结果，后续轮次不得覆盖。
+            if role in found:
+                continue
             found[role] = {"role": role, "text": t, "x": x, "y": y, "w": w, "h": h, "_reread": True}
 
     def need():
@@ -520,12 +533,22 @@ def reread_buttons(img_path, rows, res, ox=0, oy=0):
         except Exception as e:
             log(f"按钮补读（{name}）失败：{e}")
     if need() and ocr_hybrid is not None and hasattr(ocr_hybrid, "rapid_recognize"):
-        p = os.path.join(HERE, "_band_rapid.png")
-        band.save(p)
-        try:
-            collect(ocr_hybrid.rapid_recognize(p))
-        except Exception as e:
-            log(f"按钮补读（rapid）失败：{e}")
+        # RapidOCR 也要把三种候选都试一遍，不能只喂原图。
+        # 同一条横带上：原图走 rapid 读成「一题」（漏一个「下」字），
+        # 反色图 rapid 才读出完整的「下一题」。
+        # 蓝底白字按钮正是「反色才读得出」的典型 —— 只跑原图等于没补读。
+        rapid_variants = [("rapid", band)]
+        for name, img in variants:
+            rapid_variants.append((f"rapid_{name}", img))
+        for name, img in rapid_variants:
+            if not need():
+                break
+            p = os.path.join(HERE, f"_band_{name}.png")
+            try:
+                img.save(p)
+                collect(ocr_hybrid.rapid_recognize(p))
+            except Exception as e:
+                log(f"按钮补读（{name}）失败：{e}")
     return list(found.values())
 
 
@@ -706,11 +729,55 @@ def _selfcheck_candidates(im):
     return cands
 
 
+def _selfcheck_meta_lines(rows, role, used, ms):
+    """为全屏预览的自检明细补两行元信息（引擎/耗时、解析结果）。
+
+    为什么放在独立函数里：check_region_image 的 `ok` 判定必须与运行期严格一致，
+    而这些行纯粹是给人看的。分开写能保证「加展示信息」不会顺手改动判据。
+
+    引擎行与解析行**各自独立**：各自拿得到就各自输出，拿不到则跳过该行。
+    两个都不成时才返回空列表。不为了对齐注释去砍掉已经拿到的有用信息。
+    """
+    out = []
+    try:
+        if used:
+            out.append(f"引擎: {used}  {int(round(ms))}ms" if ms is not None else f"引擎: {used}")
+    except Exception:
+        pass
+    # 解析结果：这条链路与 ocr.read 完全相同（rows_to_parsed 按引擎选 v3/v2）。
+    # 只在 role 对解析有意义时才跑，避免给 next/submit 这类角色白做一次全量解析。
+    # silent_log=True：自检不是运行期，不能让 _log_stem_tail 把
+    # 「题干末尾切出粘连文本」这类运行期诊断日志写进日志，否则排障时混淆来源。
+    try:
+        if rows and role in ("question", "all", "options", "progress"):
+            parsed = rows_to_parsed(rows, 0, 0, used, silent_log=True) or {}
+            bits = []
+            qtype = str(parsed.get("qtype") or "").strip()
+            if qtype:
+                bits.append(f"题型: {qtype}")
+            prog = parsed.get("prog")
+            # prog 的形态在不同解析器里不完全一致：可能是 [3, 20] 也可能是个 dict
+            if isinstance(prog, (list, tuple)) and len(prog) >= 2:
+                bits.append(f"题号: {prog[0]}/{prog[1]}")
+            elif isinstance(prog, dict) and prog.get("cur") is not None:
+                bits.append(f"题号: {prog.get('cur')}/{prog.get('total')}")
+            elif isinstance(prog, str) and prog.strip():
+                bits.append(f"题号: {prog.strip()}")
+            if bits:
+                out.append("  ".join(bits))
+    except Exception:
+        pass
+    return out
+
+
 def check_region_image(crop, role, tag="chk", engine="auto"):
     """对一块区域截图做 OCR 并自检（全屏预览里的「自检」用）。
 
     候选图逐个试（见 _selfcheck_candidates），任一读通即通过；
     全不通过时再用反色读一次（蓝底白字 Windows OCR 常读空）。
+
+    明细行除读到的文本外，还会补上「引擎与耗时」和「解析结果」两项元信息。
+    它们**只进 detail**，`ok` / 一句结论仍完全由 selfcheck_rows 决定，不改判据。
     """
     from PIL import Image, ImageOps
     if role == "figure":
@@ -718,26 +785,46 @@ def check_region_image(crop, role, tag="chk", engine="auto"):
     im = crop.convert("RGB")
     out = None
     rows = []
+    used = ""
+    ms = None
     for i, cand in enumerate(_selfcheck_candidates(im)):
         p = os.path.join(HERE, f"_{tag}_{i}.png")
         cand.save(p)
+        t0 = time.perf_counter()
         if ocr_hybrid is not None:
-            rows = ocr_hybrid.recognize(p, box=None, engine=engine)[0]
+            # recognize 返回 (rows, parsed, used, why)，第三项就是本次实际用的引擎
+            res = ocr_hybrid.recognize(p, box=None, engine=engine)
+            rows = res[0]
+            used = (res[2] if len(res) > 2 else "") or ""
         elif ocr_engine is not None:
             rows = ocr_engine.recognize(p)
+            used = "windows"
         else:
             rows = []
+        ms = (time.perf_counter() - t0) * 1000
         out = selfcheck_rows(rows, role)
         if out[0]:
-            return out
+            return out[0], out[1], list(out[2]) + _selfcheck_meta_lines(rows, role, used, ms)
     # 没通过时反色再读一次：彩底白字（按钮、顶部绿条里的倒计时）Windows OCR 常读空
     if not out[0] and ocr_engine is not None:
         p2 = os.path.join(HERE, f"_{tag}_inv.png")
         ImageOps.invert(ImageOps.autocontrast(im.convert("L"))).save(p2)
-        inv = selfcheck_rows(list(rows) + list(ocr_engine.recognize(p2) or []), role)
+        t0 = time.perf_counter()
+        extra = list(ocr_engine.recognize(p2) or [])
+        ms2 = (time.perf_counter() - t0) * 1000
+        # 反色补读走的是 ocr_engine。取它自报的引擎名；它不自报时沿用上一轮已得到的 used；
+        # 两者都没有才用 "windows"（ocr_engine 就是 Windows OCR，这是事实而非默认值）。
+        inv_used = (getattr(ocr_engine, "engine_name", None) or "").strip() or used or "windows"
+        # 混合行集（上轮候选行 + 补读行）的解析器选择：以产生主行集的那一方为准更安全 ——
+        # 若上轮已拿到 used 就继续用它（避免 rapid 行集被 windows 解析器解析），
+        # 否则才用本次反色补读的真实引擎名。
+        mixed_used = used or inv_used
+        inv_rows = list(rows) + extra
+        inv = selfcheck_rows(inv_rows, role)
         if inv[0]:
-            return inv[0], inv[1] + "（反色补读）", inv[2]
-    return out
+            meta = _selfcheck_meta_lines(inv_rows, role, mixed_used, ms2)
+            return inv[0], inv[1] + "（反色补读）", list(inv[2]) + meta
+    return out[0], out[1], list(out[2]) + _selfcheck_meta_lines(rows, role, used, ms)
 
 
 def drop_rows_in_regions(rows, regions, ox=0, oy=0):

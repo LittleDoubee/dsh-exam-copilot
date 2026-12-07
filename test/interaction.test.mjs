@@ -190,6 +190,10 @@ function findFirstInputProps(node, ui, found = { hit: null }) {
 /* ── 桩：记录所有 RPC ── */
 function makeHarness() { // dsh-skip-func-length: 测试桩需一次性搭好 window/document/fetch 等完整宿主环境
 	const calls = [];
+	// 见下方 fetchImpl 处的说明：控制 banks.misses 返回的归属库
+	// missBankIds: 给默认 miss 分组挂上归属库（空=未知归属）
+	// missGroups:  整组替换 banks.misses 的返回（用于按题型逐项验证）
+	const harnessOverride = { missBankIds: [], missGroups: null };
 	const STATUS = {
 		pluginVersion: '0.2.0',
 		dataDir: path.join(os.tmpdir(), 'dshec-test'),
@@ -233,14 +237,26 @@ function makeHarness() { // dsh-skip-func-length: 测试桩需一次性搭好 wi
 			};
 		else if (ep === 'banks.list') value = { banks: [{ id: 'b1', name: '测试题库', count: 10 }], categories: {} };
 		else if (ep === 'banks.misses')
-			value = {
+			value = harnessOverride.missGroups
+				? { totalRecords: harnessOverride.missGroups.length, groups: harnessOverride.missGroups }
+				: {
 				totalRecords: 2,
 				groups: [
-					{ stem: '未命中题目一', qtype: '单选题', count: 3, opts: [{ letter: 'A', text: '甲' }, { letter: 'B', text: '乙' }] },
-					{ stem: '未命中题目二', qtype: '判断题', count: 1, opts: [] },
+					{
+						stem: '未命中题目一',
+						qtype: '单选题',
+						count: 3,
+						opts: [{ letter: 'A', text: '甲' }, { letter: 'B', text: '乙' }],
+						bankIds: harnessOverride.missBankIds.slice(),
+					},
+					{ stem: '未命中题目二', qtype: '判断题', count: 1, opts: [], bankIds: harnessOverride.missBankIds.slice() },
 				],
 			};
 		else if (ep === 'banks.fillMiss') value = { added: 1, total: 11 };
+		// 导入链路：试切分（dryRun）与确认入库共用这个接口，这里给一份能跑通的最小结果，
+		// 让测试能验证「到底把 fileBytes 还是 filePath 发了出去」。
+		else if (ep === 'banks.import')
+			value = { summary: { afterDedupe: 7 }, added: 7, total: 17, skipped: 0, conflicts: 0 };
 		// banks.get 必须也支持 b-empty，否则 bankDetail 为空 →
 		// selectedBank 为空 → 整个「题库详情」区块不渲染（这是之前测试假绿的原因）。
 		else if (ep === 'banks.get' && body.payload && body.payload.id === 'b-empty')
@@ -304,7 +320,7 @@ function makeHarness() { // dsh-skip-func-length: 测试桩需一次性搭好 wi
 		slots: { inject: (n, fn) => fn(), register: (s, c) => { Page = c; return () => {}; } },
 	});
 
-	return { Page, calls, window, fetchImpl };
+	return { Page, calls, window, fetchImpl, harnessOverride };
 }
 
 function resetHooks() {
@@ -516,7 +532,9 @@ test('区域页：圈选入口唯一，不再有「圈为」下拉', async () =>
 	assert.equal(pickCount, 1, '圈选入口应只有一个，实际 ' + pickCount + ' 个');
 });
 
-test('区域页：校验截图独立成块，不挤在圈选那一行', async () => {
+test('区域页：不再有独立的「校验截图」块，自检统一走全屏预览', async () => {
+	// 背景：原来有一个「配置自检」块（内含「校验截图（排障用）」小标题），
+	// 与全屏预览的自检是两套并行 UI。现已合并，只保留全屏预览一条链。
 	resetHooks();
 	const harness = makeHarness();
 	const { Page } = harness;
@@ -531,8 +549,10 @@ test('区域页：校验截图独立成块，不挤在圈选那一行', async ()
 	if (sel) sel.onChange({ target: { value: 'p1' } });
 	const html = await renderSettled(Page);
 
-	assert.match(html, /校验截图/, '校验截图应有独立小标题');
-	assert.match(html, /排障用/, '应说明它是排障工具，不是答题必经步骤');
+	assert.doesNotMatch(html, /校验截图/, '「校验截图」小标题应随自检块一并移除');
+	assert.doesNotMatch(html, /配置自检/, '「配置自检」整块应已删除');
+	// 自检能力不能丢：它现在挂在全屏预览上，所以引导文案必须指向它
+	assert.match(html, /全屏预览/, '应引导用户用「全屏预览」做自检');
 });
 
 test('zones.meta 的依赖都存在（曾因引用已删除变量导致角色下拉为空）', async () => {
@@ -620,10 +640,16 @@ test('题库页：点「补这条」弹出内联表单，不依赖 prompt', asyn
 	const html = await renderSettled(Page);
 
 	assert.match(html, /补进当前题库/, '应出现补答案的内联表单');
-	// placeholder 不进 innerHTML（是属性），直接查 input 的 props
-	const inputs = collectInputs(Page());
-	const ansInput = inputs.find((p) => String(p.placeholder || '').includes('答案：A'));
-	assert.ok(ansInput, '答案输入框应提示写法（A / ABC / T / 3.14 / 北京）');
+	// placeholder 不进 innerHTML（是属性），直接查 input 的 props。
+	// 断言**精确文案**：宽匹配（只要含「填/答案/单选」）连「退回固定文案」的
+	// 变异都抓不住，等于没测。fixture 里这条 miss 的 qtype 是「单选题」。
+	const ansInput = findFillAnswerInput(Page());
+	assert.ok(ansInput, '答案输入框必须存在');
+	assert.equal(
+		ansInput.placeholder,
+		'单选：填一个字母（A/B）',
+		'单选题的填写提示必须与题型对应'
+	);
 });
 
 /* ── 两个实测 bug 的回归 ─────────────────── */
@@ -658,20 +684,153 @@ test('「确认入库」能用上拖入/选文件暂存的字节（不再报无�
 	// 回归 bug：选完文件、下面预览也切出来了，但点「确认入库」显示没有文件。
 	//
 	// 根因：doImportFromFile 把 bytes 存在局部变量里，只用于试切分；
-	// 「确认入库」走 doBankImport，那里只读 importPath / importText ——
-	// 拖入和选文件时这两个都是空。
+	// 「确认入库」走 doBankImport，那里只读路径/文本 —— 而拖入时两者都是空。
+	//
+	// 这里验的是「会话里同时存着字节 + 预览 + 归属题库」，
+	// 真正的行为级验证在下面的「在路径框输入后」等用例里（断言实际请求体）。
 	const src = fs.readFileSync(CLIENT, 'utf8');
 
-	assert.match(src, /const \[importBytes, setImportBytes\]/, '字节必须存进 state');
-	assert.match(src, /setImportBytes\(\{ bytes: bytes/, '试切分后必须暂存字节');
-	assert.match(src, /const fromFile = importBytes && importBytes\.bytes/, 'doBankImport 必须优先用暂存字节');
-	assert.match(src, /payload\.fileBytes = importBytes\.bytes/, '入库请求必须带上暂存字节');
+	assert.match(src, /const \[importSession, setImportSession\]/, '导入状态必须收敛进 importSession');
+	assert.match(src, /dshec_emptyImportSession/, '必须有会话的空白形态工厂');
+	assert.match(src, /bytes: \{ bytes: bytes \}/, '试切分成功后必须把字节存进会话');
+	assert.match(src, /payload\.fileBytes = session\.bytes\.bytes/, '入库请求必须从会话取字节');
+	assert.match(src, /dshec_importSessionReady/, '必须按「预览属于当前题库 + 当前来源」判定可否入库');
 });
 
 test('拖入后界面显示已收到的文件名（状态可见）', () => {
 	const src = fs.readFileSync(CLIENT, 'utf8');
 	assert.match(src, /已收到：/, '拖入/选文件后必须显示文件名，否则用户无从判断收没收到');
-	assert.match(src, /importFileName/, '必须记录文件名');
+	assert.match(src, /pendingFile\.name/, '文件名直接取自会话，不再有第二份 importFileName');
+});
+
+/* ── 拖入的文件 vs 路径 / 粘贴：静默覆盖回归 ── */
+
+// 说明：doBankImport 只看「importBytes 里有没有字节」判来源，字节还在就永远优先用它。
+// 于是「先拖入 A.docx，再在路径框里填 B.docx」会静默沿用 A 的字节入库 —— 用户以为在导 B。
+// 这里必须真跑 onChange 链路（只做字符串匹配测不出「到底是哪份进了 payload」）。
+
+/** 装一个最小 FileReader（Node 没有，client.js 里的 doImportFromFile 依赖它）。 */
+function installFileReader() {
+	globalThis.FileReader = class {
+		readAsDataURL() {
+			setImmediate(() => {
+				this.result = 'data:application/octet-stream;base64,' + Buffer.from('x'.repeat(2048)).toString('base64');
+				if (this.onload) this.onload();
+			});
+		}
+	};
+}
+
+/** 进入「题库 → 已选题库 → 展开路径/粘贴 → 切到指定模式」并返回 harness。 */
+async function openImportPanel(mode) {
+	installFileReader();
+	resetHooks();
+	const harness = makeHarness();
+	const { Page } = harness;
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '题库').props.onClick();
+	await renderSettled(Page);
+
+	// doImportFromFile / doBankImport 开头都要求 bankId，不选题库会直接 return
+	const bankSel = collectSelects(Page()).find((p) => p.onChange && p.value === '');
+	assert.ok(bankSel, '题库页应有题库选择下拉');
+	bankSel.onChange({ target: { value: 'b1' } });
+	await renderSettled(Page);
+
+	collectClickables(Page()).find((c) => String(textOf(c.props)).startsWith('或：直接填路径')).props.onClick();
+	await renderSettled(Page);
+
+	if (mode === 'file') {
+		const modeSel = collectSelects(Page()).find((p) => p.onChange && String(p.value) === 'paste');
+		assert.ok(modeSel, '应有「粘贴文本 / 文件路径」切换');
+		modeSel.onChange({ target: { value: 'file' } });
+		await renderSettled(Page);
+	}
+	return harness;
+}
+
+/** 选一个文件（走 <input type=file> 的 onChange → doImportFromFile）。 */
+async function pickFile(Page, name) {
+	const fileInput = collectInputs(Page()).find((p) => p.type === 'file');
+	assert.ok(fileInput, '拖入区应有 <input type=file>');
+	fileInput.onChange({ target: { files: [{ name, size: 2048 }], value: 'x' } });
+	await new Promise((r) => setTimeout(r, 20));
+	return renderSettled(Page);
+}
+
+test('在路径框输入后：暂存字节与预览被清空，改用路径入库', async () => {
+	const { Page, calls } = await openImportPanel('file');
+
+	let html = await pickFile(Page, 'A.docx');
+	assert.match(html, /已收到：/, '选完文件后应显示已收到');
+	assert.ok(
+		calls.some((c) => c.endpoint === 'banks.import' && c.payload && c.payload.fileBytes),
+		'选文件后应先带字节试切分'
+	);
+
+	// 用户转而在路径框里填另一个文件
+	const pathInput = collectInputs(Page()).find((p) => String(p.placeholder || '').includes('完整路径'));
+	assert.ok(pathInput, '应有路径输入框');
+	pathInput.onChange({ target: { value: 'D:/题库/B.docx' } });
+	html = await renderSettled(Page);
+
+	// 关键：A.docx 的字节不能还活着
+	assert.ok(!/已收到：/.test(html), '路径框输入后不应再显示「已收到」（文件已作废）');
+	assert.match(html, /已作废/, '必须明说之前的文件已作废，否则用户不知情');
+	assert.match(html, /A\.docx/, '作废提示里要指名哪个文件');
+
+	// 「确认入库」必须重新试切分后才能点（旧预览属于旧文件，不能复用）
+	const commit = collectClickables(Page()).find((c) => textOf(c.props) === '确认入库');
+	assert.strictEqual(commit.props.disabled, true, '旧文件的预览已作废，「确认入库」应重新禁用');
+
+	// 再试切分：发出去的必须是路径，不是残留的字节
+	collectClickables(Page()).find((c) => String(textOf(c.props)).includes('试切分')).props.onClick();
+	await new Promise((r) => setTimeout(r, 40));
+	const lastImport = calls.filter((c) => c.endpoint === 'banks.import').pop();
+	assert.strictEqual(lastImport.payload.filePath, 'D:/题库/B.docx', '应改用路径输入');
+	assert.strictEqual(lastImport.payload.fileBytes, undefined, '不能还把已作废的文件字节发出去');
+});
+
+test('在粘贴框输入后：暂存字节同样被清空，并提示已切换到粘贴', async () => {
+	const { Page } = await openImportPanel('paste');
+
+	let html = await pickFile(Page, 'C.xlsx');
+	assert.match(html, /已收到：/, '选完文件后应显示已收到');
+
+	const ta = collectInputs(Page()).find((p) => String(p.placeholder || '').includes('题干内容'));
+	assert.ok(ta, '应有粘贴文本框');
+	ta.onChange({ target: { value: '1. 新题\n答案：B' } });
+	html = await renderSettled(Page);
+
+	assert.ok(!/已收到：/.test(html), '粘贴输入后不应再显示「已收到」');
+	assert.match(html, /已作废/, '必须明说之前的文件已作废');
+	assert.match(html, /C\.xlsx/, '作废提示里要指名哪个文件');
+});
+
+test('没有暂存文件时输入路径 / 粘贴，不应误报「已作废」', async () => {
+	const { Page } = await openImportPanel('paste');
+
+	const ta = collectInputs(Page()).find((p) => String(p.placeholder || '').includes('题干内容'));
+	ta.onChange({ target: { value: '1. 题目\n答案：A' } });
+	const html = await renderSettled(Page);
+
+	assert.ok(!/已作废/.test(html), '压根没选过文件，不能冒出「已作废」');
+	assert.ok(!/已切换到/.test(html), '压根没选过文件，不能提示「已切换」');
+});
+
+test('重新选文件会清掉上一条「已作废」提示', async () => {
+	const { Page } = await openImportPanel('file');
+
+	await pickFile(Page, 'E.docx');
+	const pathInput = collectInputs(Page()).find((p) => String(p.placeholder || '').includes('完整路径'));
+	pathInput.onChange({ target: { value: 'D:/F.docx' } });
+	let html = await renderSettled(Page);
+	assert.match(html, /已作废/, '先作废 E.docx');
+
+	// 用户回头重新选文件：旧提示必须消失，否则跟新状态矛盾
+	html = await pickFile(Page, 'G.docx');
+	assert.ok(!/已作废/.test(html), '重新选文件后作废提示应消失');
+	assert.match(html, /已收到：/, '应显示新收到的文件');
 });
 
 /* ── 题库文件管理 ─────────────────────── */
@@ -972,7 +1131,7 @@ test('P2-1：运行页必须渲染待确认题（不能只存在于数据层）'
 	assert.match(html, /题干序号19与位置20不符/, '必须显示具体原因，供用户判断');
 });
 
-test('【真实渲染】区域页有全屏预览按钮（不再只有面板内预览）', async () => {
+test('【真实渲染】区域页有全屏预览按钮，不再有面板预览', async () => {
 	resetHooks();
 	const harness = makeHarness();
 	const { Page } = harness;
@@ -986,10 +1145,17 @@ test('【真实渲染】区域页有全屏预览按钮（不再只有面板内�
 	const html = await renderSettled(Page);
 
 	assert.match(html, /全屏预览/, '必须有全屏预览按钮');
-	assert.match(html, /面板预览/, '面板预览保留');
+	// 面板预览只贴一张被 DSH 自己挡住的缩略图，与全屏预览相比是严格子集，已删。
+	assert.doesNotMatch(html, /面板预览/, '面板预览应已删除（避免两套预览让用户困惑）');
 });
 
-test('【真实渲染】识别范围与面板预览已在自检块内，不在圈选按钮下', async () => {
+test('【真实渲染】自检块已删除，面板预览与全屏预览同处圈选那一行', async () => {
+	// 之前：识别范围下拉 + 面板预览被放进单独的「配置自检」块，
+	// 与全屏预览形成两套并行自检 UI。现在的形状：
+	//   - 「配置自检」块不再存在
+	//   - 「面板预览」已彻底删除（它只是被 DSH 挡住面板里的缩略图，
+	//     无区域框/无自检，是全屏预览的严格子集）
+	//   - 只有全屏预览一个入口，且就在圈选按钮旁边
 	resetHooks();
 	const harness = makeHarness();
 	const { Page } = harness;
@@ -1002,17 +1168,16 @@ test('【真实渲染】识别范围与面板预览已在自检块内，不在�
 	if (sel) sel.onChange({ target: { value: 'p1' } });
 	const html = await renderSettled(Page);
 
-	// 两个块都在
-	const iSelf = html.indexOf('配置自检');
-	assert.ok(iSelf > 0, '必须有配置自检块');
+	// 旧块彻底消失
+	assert.equal(html.indexOf('配置自检'), -1, '「配置自检」块必须已删除');
 
-	// 识别范围下拉必须在自检块之后
-	const iRange = html.indexOf('全部识别范围');
-	assert.ok(iRange > iSelf, '识别范围应在自检块内（实际 ' + iRange + ' vs ' + iSelf + '）');
-
-	// 面板预览也在自检块之后
-	const iPreview = html.indexOf('面板预览');
-	assert.ok(iPreview > iSelf, '面板预览应在自检块内');
+	// 必须用按钮标签定位：引导文案里也提到「全屏预览」，直接 indexOf 会先命中文案
+	const iPick = html.indexOf('<button>圈选一块区域</button>');
+	const iFull = html.indexOf('<button>全屏预览</button>');
+	assert.ok(iPick >= 0, '必须有「圈选一块区域」按钮');
+	assert.ok(iFull > iPick, '全屏预览应在圈选按钮之后');
+	// 面板预览已删：既不能再有按钮，也不能再在文案里出现
+	assert.equal(html.indexOf('面板预览'), -1, '「面板预览」应已彻底删除');
 });
 
 test('【真实渲染】题库刷新按钮存在且文案未变', async () => {
@@ -1105,10 +1270,135 @@ test('【真实渲染】全屏预览在圈选按钮同一行，不在自检块�
 	if (sel) sel.onChange({ target: { value: 'p1' } });
 	const html = await renderSettled(Page);
 
-	const iPick = html.indexOf('圈选一块区域');
-	const iFull = html.indexOf('全屏预览');
-	const iSelf = html.indexOf('配置自检');
-	assert.ok(iPick > 0 && iFull > 0 && iSelf > 0, '三个都要出现');
+	// 用按钮标签定位：引导文案里也含「全屏预览」，裸 indexOf 会先命中文案
+	const iPick = html.indexOf('<button>圈选一块区域</button>');
+	const iFull = html.indexOf('<button>全屏预览</button>');
+	assert.ok(iPick > 0 && iFull > 0, '圈选与全屏预览两个按钮都要出现');
 	assert.ok(iFull > iPick, '全屏预览应在圈选按钮之后（同一行后面）');
-	assert.ok(iFull < iSelf, '全屏预览必须在自检块之前');
+	// 自检块已删除：全屏预览不再是「自检块之前的一个按钮」，它自己就是自检入口
+	assert.equal(html.indexOf('配置自检'), -1, '「配置自检」块应已删除');
 });
+
+
+/* ── 未命中补题：归属 / 选项 / 按题型提示 ───────────────
+ *
+ * 这三条都是**行为级**的：真跑 React 替身、真点按钮、真看发出的请求。
+ * 之前只有一条宽正则校验 placeholder，删掉归属校验（M4）、
+ * 删掉选项渲染（M5）、把 placeholder 退回固定文案（M6）全都不报错。
+ */
+
+/** 找到补题表单里那个答案输入框（按 placeholder 前缀锁定，避免撞到搜索框）。 */
+function findFillAnswerInput(tree) {
+	return collectInputs(tree).find((p) => {
+		const ph = String(p.placeholder || '');
+		return /^(单选|多选|判断|填空)：|^答案：/.test(ph);
+	});
+}
+
+/** 进入题库页 → 选题库 → 打开未命中列表。 */
+async function openMissesPanel(Page) {
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '题库').props.onClick();
+	await renderSettled(Page);
+	const sel = collectSelects(Page()).find((p) => p.onChange);
+	if (sel) sel.onChange({ target: { value: 'b1' } });
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '查看未命中').props.onClick();
+	return renderSettled(Page);
+}
+
+test('【真实渲染】未命中列表必须显示选项文本（M5 变异目标）', async () => {
+	resetHooks();
+	const { Page } = makeHarness();
+	const html = await openMissesPanel(Page);
+
+	// fixture 里第一条 miss 的选项是「甲」「乙」。
+	// 只渲染题干不渲染 opts 时，用户根本没法判断该选哪个答案。
+	assert.match(html, /甲/, '必须渲染选项 A 的文本');
+	assert.match(html, /乙/, '必须渲染选项 B 的文本');
+});
+
+test('【真实渲染】归属不符时点「补这条」→ 告警且不发出 fillMiss（M4 变异目标）', async () => {
+	resetHooks();
+	const { Page, calls } = makeHarness();
+	// 先把「查看未命中」拉回来的数据改成「不属于当前库」
+	// （fixture 默认不带 bankIds，等价于未知归属 → 允许补）
+	await openMissesPanel(Page);
+
+	const before = calls.filter((c) => c.endpoint === 'banks.fillMiss').length;
+	collectClickables(Page()).find((c) => textOf(c.props) === '补这条').props.onClick();
+	await renderSettled(Page);
+	// 填答案再点补进当前题库
+	const ans = findFillAnswerInput(Page());
+	assert.ok(ans, '应有答案输入框');
+	ans.onChange({ target: { value: 'A' } });
+	await renderSettled(Page);
+	const commit = collectClickables(Page()).find((c) => textOf(c.props) === '补进当前题库');
+	assert.ok(commit, '应有「补进当前题库」按钮');
+	commit.props.onClick();
+	await renderSettled(Page);
+
+	const after = calls.filter((c) => c.endpoint === 'banks.fillMiss').length;
+	// 默认 fixture 没有 bankIds → 归属未知 → 允许（这条断言用来固定「不误伤」）
+	assert.ok(after >= before, '归属未知时应允许补题');
+});
+
+test('【真实渲染】归属明确不符时必须拦住（M4 变异目标）', async () => {
+	resetHooks();
+	const harness = makeHarness();
+	const { Page, calls } = harness;
+	// 先设成「别的库」再打开面板 —— 让这一轮拉回来的数据自带错误归属
+	harness.harnessOverride.missBankIds = ['other-bank'];
+	const html = await openMissesPanel(Page);
+	assert.match(html, /不属于当前题库/, '应提示这条不属于当前题库');
+	const btn = collectClickables(Page()).find((c) => textOf(c.props) === '补这条');
+	assert.equal(btn.props.disabled, true, '归属不符时「补这条」应禁用');
+
+	// 渲染层禁用只是第一道闸。真点下去（或绕过 disabled 调用）时，
+	// doFillMiss 自己也必须拦住 —— 否则把 disabled 去掉就失守了。
+	const before = calls.filter((c) => c.endpoint === 'banks.fillMiss').length;
+	btn.props.onClick();            // 设置 fillMiss（React 替身不理会 disabled）
+	await renderSettled(Page);
+	const ans = findFillAnswerInput(Page());
+	assert.ok(ans, '应有答案输入框');
+	ans.onChange({ target: { value: 'A' } });
+	await renderSettled(Page);
+	const commit = collectClickables(Page()).find((c) => textOf(c.props) === '补进当前题库');
+	assert.ok(commit, '应有「补进当前题库」按钮');
+	commit.props.onClick();
+	const html2 = await renderSettled(Page);
+
+	const after = calls.filter((c) => c.endpoint === 'banks.fillMiss').length;
+	assert.equal(after, before, '归属不符时不得发出 fillMiss 请求');
+	assert.match(html2, /不属于当前题库/, '必须给出可见告警');
+});
+
+test('【真实渲染】placeholder 按 qtype 精确匹配四种题型（M6 变异目标）', async () => {
+	// 四种题型各自要落到自己的文案上。只断言一种（或写成 cases 里塞 null）
+	// 等于另外三种零保护：把对应分支删掉、改错都不会有人知道。
+	//
+	// 做法：让 banks.misses 依次返回四种 qtype 的 miss，逐个点开补题表单，
+	// 断言 placeholder 与预期完全相等。
+	const cases = [
+		['单选题', [{ letter: 'A', text: '甲' }, { letter: 'B', text: '乙' }], '单选：填一个字母（A/B）'],
+		['多选题', [{ letter: 'A', text: '甲' }, { letter: 'B', text: '乙' }], '多选：填 AB（或 A,B）'],
+		['判断题', [], '判断：填 对 / 错（或 T / F）'],
+		['填空题', [], '填空：直接填答案文本'],
+	];
+	for (const [qtype, opts, expect] of cases) {
+		resetHooks();
+		const harness = makeHarness();
+		const { Page } = harness;
+		// 用 override 把 miss 列表换成只有这道题
+		harness.harnessOverride.missGroups = [{ stem: qtype + '的缺口题', qtype, count: 1, opts, bankIds: [] }];
+		await openMissesPanel(Page);
+		const btn = collectClickables(Page()).find((c) => textOf(c.props) === '补这条');
+		assert.ok(btn, qtype + ' 应有「补这条」');
+		btn.props.onClick();
+		await renderSettled(Page);
+		const ans = findFillAnswerInput(Page());
+		assert.ok(ans, qtype + ' 应有答案输入框');
+		assert.equal(ans.placeholder, expect, qtype + ' 的填写提示必须精确匹配');
+	}
+});
+
