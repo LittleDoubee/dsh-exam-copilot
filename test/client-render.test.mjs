@@ -276,7 +276,8 @@ test('渲染全程不抛异常', async () => {
 	const component = loadComponent();
 	await renderSettled(component); // 先让 status 落地
 
-	const tabs = ['总览', '区域', '题库', '模型', '提示词', '运行', '安全'];
+	// 提示词页已移除（唯一被消费的 prompts.answer 已并入模型页）
+	const tabs = ['总览', '区域', '题库', '模型', '运行', '安全'];
 
 	for (const name of tabs) {
 		const clicked = await clickByText(component, name);
