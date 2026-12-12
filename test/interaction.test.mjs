@@ -587,7 +587,8 @@ test('面板冒烟：七个页签全部渲染成功（抓未定义引用这类�
 	const { Page } = harness;
 	await renderSettled(Page);
 
-	const tabs = ['总览', '区域', '题库', '模型', '提示词', '运行', '安全'];
+	// 提示词页已移除（唯一被消费的 prompts.answer 已并入模型页）
+	const tabs = ['总览', '区域', '题库', '模型', '运行', '安全'];
 	for (const name of tabs) {
 		const clicks = collectClickables(Page());
 		const tab = clicks.find((c) => textOf(c.props) === name);
@@ -1402,3 +1403,177 @@ test('【真实渲染】placeholder 按 qtype 精确匹配四种题型（M6 变�
 	}
 });
 
+
+/* ── 模型模块改造（t26 四项）────────────────────────── */
+
+/** 进入「模型」页并等渲染稳定。
+ *
+ * 必须先选中一个配置：模型页/运行页在没有 profile 时只渲染一句提示。
+ */
+async function gotoModelTab(Page) {
+	await renderSettled(Page);
+	const zoneTab = collectClickables(Page()).find((c) => textOf(c.props) === '区域');
+	assert.ok(zoneTab, '应有「区域」页签');
+	zoneTab.props.onClick();
+	await renderSettled(Page);
+	const sel = collectSelects(Page()).find((p) => p.onChange);
+	if (sel) sel.onChange({ target: { value: 'p1' } });
+	await renderSettled(Page);
+
+	const tab = collectClickables(Page()).find((c) => textOf(c.props) === '模型');
+	assert.ok(tab, '应有「模型」页签');
+	tab.props.onClick();
+	return renderSettled(Page);
+}
+
+/** 进入「运行」页（同样需要先选中配置）。 */
+async function gotoRunTab(Page) {
+	await renderSettled(Page);
+	const zoneTab = collectClickables(Page()).find((c) => textOf(c.props) === '区域');
+	zoneTab.props.onClick();
+	await renderSettled(Page);
+	const sel = collectSelects(Page()).find((p) => p.onChange);
+	if (sel) sel.onChange({ target: { value: 'p1' } });
+	await renderSettled(Page);
+
+	const tab = collectClickables(Page()).find((c) => textOf(c.props) === '运行');
+	assert.ok(tab, '应有「运行」页签');
+	tab.props.onClick();
+	return renderSettled(Page);
+}
+
+/** 取所有 number 输入框的 { value, placeholder, aria } —— 按 label 找不好定位，直接全取。 */
+function numberInputsOf(Page) {
+	return collectInputs(Page()).filter((p) => p.type === 'number');
+}
+
+test('项1：新建配置（answer 为空）时数字框显示运行期默认值，不是空串', async () => {
+	// fixture 的 profiles.get 返回 answer: {}，等价于「新建且没填过任何数字」。
+	// 旧实现 `value: cur == null ? '' : String(cur)` 会全部渲染成空，
+	// 用户点一下箭头就把 min 写进配置（并发 3→1、超时 60→10），静默改变行为。
+	resetHooks();
+	const { Page } = makeHarness();
+	await gotoModelTab(Page);
+	const nums = numberInputsOf(Page);
+	assert.ok(nums.length >= 2, '模型页应有数字框');
+
+	// 模型页留下的数字框：置信度阈值(0.8)、并发(3)、模型超时(60)
+	const values = nums.map((p) => String(p.value));
+	assert.ok(!values.includes(''), '数字框不允许出现空值：' + JSON.stringify(values));
+	assert.ok(values.includes('0.8'), '置信度阈值应显示默认 0.8，实际 ' + JSON.stringify(values));
+	assert.ok(values.includes('3'), '并发题解数应显示默认 3');
+	assert.ok(values.includes('60'), '模型超时应显示默认 60');
+});
+
+test('项1：运行页的三个预算框也显示默认值，并标注 0 = 不限', async () => {
+	resetHooks();
+	const { Page } = makeHarness();
+	const html = await gotoRunTab(Page);
+	assert.match(html, /本场预算/, '运行页应有「本场预算」区块');
+	const nums = numberInputsOf(Page);
+	const values = nums.map((p) => String(p.value));
+	assert.ok(!values.includes(''), '预算框不允许为空：' + JSON.stringify(values));
+	// perQuestionSeconds / totalMinutes / maxQuestions 默认都是 0
+	assert.ok(values.filter((v) => v === '0').length >= 2, '两个时间预算应显示 0');
+	assert.ok(values.includes('500'), '最多处理题数应显示默认 500，实际 ' + JSON.stringify(values));
+	// 0 语义必须写明，否则用户以为「立刻超时」
+	assert.match(html, /0 = 不限/, '应明写 0 = 不限');
+});
+
+test('项2：提示词页已从导航移除，模型页出现「作答策略」', async () => {
+	resetHooks();
+	const { Page } = makeHarness();
+	await renderSettled(Page);
+	// 导航里不该再有「提示词」
+	const navTexts = collectClickables(Page()).map((c) => textOf(c.props));
+	assert.ok(!navTexts.includes('提示词'), '导航不应再有「提示词」页签');
+
+	const html = await gotoModelTab(Page);
+	assert.match(html, /作答策略/, '模型页应有「作答策略」');
+	// 假变量提示必须删掉（没有任何替换代码）
+	assert.doesNotMatch(html, /\{\{qtype\}\}/, '不应再出现假变量提示');
+});
+
+test('项2：作答策略真的写进 profile.prompts.answer（源码契约）', async () => {
+	// runner 的消费点是 this.profile.prompts?.answer，所以只要 profile 上这个字段变了就算通。
+	//
+	// 为什么不停在「渲染出 textarea」：渲染存在不等于能存。
+	// 这里直接检查 client 的写法契约 —— onChange 必须把值写进 prompts[key]，
+	// 且必须用函数式 setProfile（否则与同一帧内其它字段改动互相覆盖）。
+	const fsMod = await import('node:fs');
+	const runnerSrc = fsMod.readFileSync(new URL('../lib/core/runner.js', import.meta.url), 'utf8');
+	assert.match(runnerSrc, /profile\.prompts\?\.answer/, 'runner 必须仍读 prompts.answer（消费端不能丢）');
+
+	const clientSrc = fsMod.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+	const i = clientSrc.indexOf('function dshec_act_dshec_prompt');
+	assert.ok(i > 0, '必须有提示词编辑组件');
+	const body = clientSrc.slice(i, i + 1200);
+	// 必须写进 prompts[key]，且走函数式更新
+	assert.match(body, /prompts:\s*Object\.assign\(\{\},\s*prev\.prompts/, '必须写进 prompts（且基于 prev 合并）');
+	assert.match(body, /setProfile\(function \(prev\)/, '必须函数式更新，避免 stale closure 覆盖同帧其它改动');
+
+	// 模型页真的挂上了这一段
+	resetHooks();
+	const { Page } = makeHarness();
+	const html = await gotoModelTab(Page);
+	assert.match(html, /作答策略/, '模型页应渲染「作答策略」');
+	assert.match(html, /法规题请引用条文号/, '应给出真实可用的示例');
+});
+
+
+test('项3：置信度阈值旁给出「填多少会发生什么」的说明', async () => {
+	resetHooks();
+	const { Page } = makeHarness();
+	const html = await gotoModelTab(Page);
+	// 判据来自 runner.js：模型自报 confidence < 阈值 → 记为待复核
+	assert.match(html, /当前 0\.80/, '应按当前阈值给出换算说明');
+	assert.match(html, /待复核/, '应说明低于阈值会发生什么');
+});
+
+test('项3：未指定模型时明写会自动用哪个模型', async () => {
+	resetHooks();
+	const { Page } = makeHarness();
+	const html = await gotoModelTab(Page);
+	// fixture 里 answer.provider 为空 → 属于「未指定」
+	assert.match(html, /未指定主模型/, '未选模型时应说明会自动选择');
+	assert.match(html, /自动使用/, '应给出实际会自动使用的模型');
+});
+
+test('项4：预算三项已从模型页移到运行页', async () => {
+	resetHooks();
+	const { Page } = makeHarness();
+	const modelHtml = await gotoModelTab(Page);
+	assert.doesNotMatch(modelHtml, /单题最长等待/, '模型页不应再有单题等待');
+	assert.doesNotMatch(modelHtml, /整场最长运行/, '模型页不应再有整场时长');
+	assert.doesNotMatch(modelHtml, /最多处理题数/, '模型页不应再有题数上限');
+
+	const runHtml = await gotoRunTab(Page);
+	assert.match(runHtml, /单题最长等待/, '运行页应有单题等待');
+	assert.match(runHtml, /整场最长运行/, '运行页应有整场时长');
+	assert.match(runHtml, /最多处理题数/, '运行页应有题数上限');
+});
+
+test('项1/4：client 的默认值表与 runner.js 的 DEFAULTS 逐项一致', async () => {
+	// 两边一旦漂移，用户看到的「默认 N」就不是真正生效的值 —— 比不显示更糟。
+	const fsMod = await import('node:fs');
+	const runnerMod = await import('../lib/core/runner.js');
+	const clientSrc = fsMod.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+
+	const D = runnerMod.DEFAULTS;
+	const expect = {
+		concurrency: D.concurrency,
+		confidenceThreshold: D.confidenceThreshold,
+		maxQuestions: D.maxQuestions,
+		timeoutSec: D.timeoutSec,
+		perQuestionSeconds: D.perQuestionSeconds,
+		totalMinutes: D.totalMinutes,
+	};
+	for (const [k, v] of Object.entries(expect)) {
+		assert.ok(v !== undefined, `runner.js DEFAULTS 必须导出 ${k}`);
+		// client 是浏览器侧单文件，只能内联同样数值：用正则抓表里的字面量
+		const re = new RegExp(k + ':\\s*([0-9.]+)');
+		const m = clientSrc.match(re);
+		assert.ok(m, `client.js 默认值表应有 ${k}`);
+		assert.equal(Number(m[1]), Number(v), `${k} 的默认值两边必须一致（client ${m[1]} vs runner ${v}）`);
+	}
+});
