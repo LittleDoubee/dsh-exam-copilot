@@ -226,7 +226,12 @@ function loadComponent() {
 
 	let component = null;
 	captured.apply({
-		slots: { inject: (n, fn) => fn(), register: (s, c) => { component = c; return () => {}; } },
+		slots: {
+			inject: (n, fn) => fn(),
+			// 按插槽名取主面板组件：apply 依次注册三处（侧栏图标、main、运行常驻条），
+			// 只记最后写入者会随注册顺序变化拿到别的组件。
+			register: (s, c) => { if (s.name === 'main') component = c; return () => {}; },
+		},
 	});
 	return component;
 }
@@ -271,13 +276,13 @@ test('渲染全程不抛异常', async () => {
 /** 逐个页签真实渲染：点一下页签，渲染，断言关键控件存在。
  *
  *  这是 S2 新增运行页的正面回归 —— 上次白屏就是因为没有测"渲染出来的内容"。 */
-	test('逐个页签渲染（含新增的安全页）：每个页签都有内容', async () => {
+	test('逐个页签渲染：每个页签都有内容', async () => {
 	resetHooks();
 	const component = loadComponent();
 	await renderSettled(component); // 先让 status 落地
 
 	// 提示词页已移除（唯一被消费的 prompts.answer 已并入模型页）
-	const tabs = ['总览', '区域', '题库', '模型', '运行', '安全'];
+	const tabs = ['总览', '区域', '题库', '模型', '运行'];
 
 	for (const name of tabs) {
 		const clicked = await clickByText(component, name);
@@ -287,9 +292,13 @@ test('渲染全程不抛异常', async () => {
 		assert.ok(html.length > 0, `页签「${name}」渲染为空`);
 	}
 
-	// 最后停在「安全」页，检查关键控件
-	const safetyHtml = await renderSettled(component, 4);
-	assert.match(safetyHtml, /急停与提交/, '安全页必须有提交闸门区块');
-	assert.match(safetyHtml, /截图留存/, '安全页必须有截图留存设置');
-	assert.match(safetyHtml, /急停方式/, '安全页必须列急停方式');
+	// 最后停在「运行」页：提交闸门已迁到这里
+	const runHtml = await renderSettled(component, 4);
+	assert.match(runHtml, /提交/, '运行页必须有提交闸门区块');
+	assert.match(runHtml, /自动提交默认是关闭的/, '提交区块必须带原说明');
+	assert.doesNotMatch(runHtml, /急停与提交/, '「急停与提交」这一块的标题已改为「提交」');
+
+	// 安全页整个移除：截图留存与急停方式说明不再存在于任何页签
+	assert.doesNotMatch(runHtml, /截图留存/, '截图留存随安全页一并移除');
+	assert.doesNotMatch(runHtml, /急停方式/, '急停方式说明随安全页一并移除');
 });
