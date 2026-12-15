@@ -326,7 +326,12 @@ function makeHarness() {
 
 	let Page = null;
 	component.apply({
-		slots: { inject: (n, fn) => fn(), register: (s, c) => { Page = c; return () => {}; } },
+		slots: {
+			inject: (n, fn) => fn(),
+			// 按插槽名取主面板组件：apply 依次注册三处（侧栏图标、main、运行常驻条），
+			// 只记最后写入者会随注册顺序变化拿到别的组件。
+			register: (s, c) => { if (s.name === 'main') Page = c; return () => {}; },
+		},
 	});
 
 	h.Page = Page;

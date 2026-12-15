@@ -93,9 +93,15 @@ function loadOverlay(dom, fetchImpl) {
 			// 不真的跑定时器；测试里手动触发 poll
 			window.__polls = window.__polls ?? [];
 			window.__polls.push(fn);
-			return 1;
+			// 记录存活中的 timer：clearInterval 到底有没有被调用过，只能靠这份集合观测
+			window.__liveTimers = window.__liveTimers ?? new Set();
+			window.__timerSeq = (window.__timerSeq ?? 0) + 1;
+			window.__liveTimers.add(window.__timerSeq);
+			return window.__timerSeq;
 		},
-		clearInterval: () => {},
+		clearInterval: (id) => {
+			window.__liveTimers?.delete(id);
+		},
 		setTimeout: () => 0,
 		prompt: () => null,
 	};
@@ -212,3 +218,111 @@ test('悬浮窗：网络失败不影响自身，也不抛错', async () => {
 function tick() {
 	return new Promise((r) => setTimeout(r, 10));
 }
+
+/** 数 body 里同 id 的节点。
+ *  用 body.children 而不是 getElementById：假 DOM 的 byId 是 Map，
+ *  removeChild 后不清缓存，getElementById 仍会返回已摘下的旧节点。 */
+function countOverlay(dom) {
+	return dom.body.children.filter((c) => c.id === 'dshec-overlay').length;
+}
+
+test('悬浮窗：两个持有者共用一个实例，先释放的一方不拆对方的', async () => {
+	const dom = makeDom();
+	const { window } = loadOverlay(dom, async () => ({ ok: true, json: async () => ({ active: false }) }));
+	const mount = window.__DSHEC_OVERLAY__.mountOverlay;
+
+	const releaseA = mount({});
+	const releaseB = mount({});
+	assert.equal(countOverlay(dom), 1, '第二个持有者不得叠出第二份 DOM');
+
+	releaseA();
+	assert.equal(countOverlay(dom), 1, 'A 释放后 B 仍在用，DOM 必须留下');
+
+	releaseA();
+	assert.equal(countOverlay(dom), 1, '同一份 release 重复调用只扣一次计数');
+
+	releaseB();
+	assert.equal(countOverlay(dom), 0, '最后一个持有者释放后必须拆掉');
+});
+
+test('悬浮窗：挂载前清掉残留孤儿节点，不叠层', async () => {
+	const dom = makeDom();
+	// 模拟上一个持有者异常退出留下的孤儿节点
+	const orphan = dom.document.createElement('div');
+	orphan.id = 'dshec-overlay';
+	dom.body.appendChild(orphan);
+	assert.equal(countOverlay(dom), 1);
+
+	const { window } = loadOverlay(dom, async () => ({ ok: true, json: async () => ({ active: false }) }));
+	window.__DSHEC_OVERLAY__.mountOverlay({});
+	assert.equal(countOverlay(dom), 1, '残留节点必须先清掉，不能出现两层');
+	assert.notEqual(dom.body.children[0], orphan, '存活下来的应是新建的节点');
+});
+
+test('悬浮窗：外部 remove 后旧代的 release 迟到，不得拆掉新代的实例', async () => {
+	const dom = makeDom();
+	const { window } = loadOverlay(dom, async () => ({ ok: true, json: async () => ({ active: false }) }));
+	const mount = window.__DSHEC_OVERLAY__.mountOverlay;
+
+	const releaseA = mount({});
+	mount({});
+	assert.equal(countOverlay(dom), 1, '两个持有者共用一份 DOM');
+
+	// 外部拆除：计数归零、DOM 摘掉，但 releaseA 这个闭包还活着
+	window.__DSHEC_OVERLAY__.remove();
+	assert.equal(countOverlay(dom), 0, 'remove 后 DOM 应消失');
+
+	// 新代挂载：计数被重新用起来
+	mount({});
+	assert.equal(countOverlay(dom), 1, 'remove 之后必须能重新建出来');
+
+	// 旧代 release 迟到：它已不属于当前代，扣减会误伤新实例
+	releaseA();
+	assert.equal(countOverlay(dom), 1, '旧代 release 不得拆掉新代的悬浮窗');
+});
+
+test('悬浮窗：remove 时连带停掉轮询定时器', async () => {
+	const dom = makeDom();
+	const { window } = loadOverlay(dom, async () => ({ ok: true, json: async () => ({ active: false }) }));
+	const mount = window.__DSHEC_OVERLAY__.mountOverlay;
+
+	mount({});
+	assert.equal(window.__liveTimers.size, 1, '挂载后应有且只有一个轮询定时器');
+
+	// 只摘 DOM 不停定时器的话，旧轮询会一直挂在后台，与后来新建的那条并存
+	window.__DSHEC_OVERLAY__.remove();
+	assert.equal(window.__liveTimers.size, 0, 'remove 必须清掉轮询定时器，不能只摘 DOM');
+
+	// 重新挂载后应只有一条新定时器，旧的那条不得复活
+	mount({});
+	assert.equal(window.__liveTimers.size, 1, '重建后只应有一条轮询定时器');
+});
+
+test('悬浮窗：停止按钮调 run.stop（与原生窗的终止语义一致，不是 panic）', async () => {
+	const dom = makeDom();
+	// 记录所有 fetch 调用：按钮点击会发一条 POST，要能查到场次与请求体
+	const posts = [];
+	const { window } = loadOverlay(dom, async (url, init) => {
+		posts.push({ url, init });
+		return { ok: true, json: async () => ({ active: false }) };
+	});
+
+	window.__DSHEC_OVERLAY__.mountOverlay({ intervalMs: 5 });
+	const btn = dom.document.getElementById('dshec-overlay').children.find((c) => c.tagName === 'BUTTON');
+	assert.ok(btn, '悬浮窗必须有停止按钮');
+
+	const before = posts.length;
+	btn.click();
+	assert.ok(posts.length > before, '点击停止按钮必须发出一次请求');
+
+	// 降级窗与原生窗都叫「停止」，行为必须是真终止；退化成 panic 会让运行停在中途可恢复态
+	const hit = posts.slice(before).find((p) => {
+		try {
+			return JSON.parse(p.init.body).endpoint === 'run.stop';
+		} catch {
+			return false;
+		}
+		});
+	assert.ok(hit, '按钮必须 POST endpoint=run.stop，实际请求体：' + JSON.stringify(posts.slice(before).map((p) => p.init.body)));
+	assert.equal(JSON.parse(hit.init.body).endpoint, 'run.stop', '不得回退成 panic');
+});

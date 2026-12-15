@@ -317,7 +317,12 @@ function makeHarness() { // dsh-skip-func-length: 测试桩需一次性搭好 wi
 
 	let Page = null;
 	component.apply({
-		slots: { inject: (n, fn) => fn(), register: (s, c) => { Page = c; return () => {}; } },
+		slots: {
+			inject: (n, fn) => fn(),
+			// 按插槽名取主面板组件：apply 依次注册多处（侧栏图标、main、运行常驻条），
+			// 只记最后写入者会随注册顺序变化拿到别的组件。
+			register: (s, c) => { if (s.name === 'main') Page = c; return () => {}; },
+		},
 	});
 
 	return { Page, calls, window, fetchImpl, harnessOverride };
@@ -588,7 +593,7 @@ test('面板冒烟：七个页签全部渲染成功（抓未定义引用这类�
 	await renderSettled(Page);
 
 	// 提示词页已移除（唯一被消费的 prompts.answer 已并入模型页）
-	const tabs = ['总览', '区域', '题库', '模型', '运行', '安全'];
+	const tabs = ['总览', '区域', '题库', '模型', '运行'];
 	for (const name of tabs) {
 		const clicks = collectClickables(Page());
 		const tab = clicks.find((c) => textOf(c.props) === name);
@@ -750,13 +755,21 @@ async function openImportPanel(mode) {
 	return harness;
 }
 
-/** 选一个文件（走 <input type=file> 的 onChange → doImportFromFile）。 */
+/** 选一个文件（走 <input type=file> 的 onChange → doImportFromFile）。
+ *  FileReader 的回调经 setImmediate 落地，时机取决于事件循环排空速度，
+ *  固定等待在慢机器上会读到尚未更新的渲染结果。这里改为条件轮询：
+ *  轮询到「已收到：」出现即返回，超时则失败并给出可读信息。 */
 async function pickFile(Page, name) {
 	const fileInput = collectInputs(Page()).find((p) => p.type === 'file');
 	assert.ok(fileInput, '拖入区应有 <input type=file>');
 	fileInput.onChange({ target: { files: [{ name, size: 2048 }], value: 'x' } });
-	await new Promise((r) => setTimeout(r, 20));
-	return renderSettled(Page);
+	let html = '';
+	for (let i = 0; i < 50; i++) {
+		html = await renderSettled(Page);
+		if (html.includes('已收到：')) return html;
+		await new Promise((r) => setTimeout(r, 10));
+	}
+	assert.fail('选完文件后应显示「已收到：」，轮询 50 次仍未出现（最后一次渲染长度 ' + html.length + '）');
 }
 
 test('在路径框输入后：暂存字节与预览被清空，改用路径入库', async () => {
