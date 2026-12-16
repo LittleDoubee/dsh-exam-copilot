@@ -134,7 +134,7 @@ test('findCdpTab：能从假 CDP 找到考试页', async () => {
 		],
 	});
 	try {
-		const r = await findCdpTab([srv.base]);
+		const r = await findCdpTab([srv.base], { timeoutMs: 5000 });
 		assert.ok(r);
 		assert.match(r.tab.url, /exam\.test/);
 	} finally {

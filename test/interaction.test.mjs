@@ -255,6 +255,7 @@ function makeHarness() { // dsh-skip-func-length: 测试桩需一次性搭好 wi
 		else if (ep === 'banks.fillMiss') value = { added: 1, total: 11, addId: 'add-test', removedRecords: [{ stem: '未命中题目一', count: 3 }] };
 		else if (ep === 'banks.undoAdd') value = { removed: 1, total: 10, restoredMisses: 1 };
 		else if (ep === 'banks.undoClearMisses') value = { restored: true };
+		else if (ep === 'banks.addItem') value = { added: 1, skipped: 0, conflicts: 0, total: 11, addId: 'add-manual' };
 		else if (ep === 'banks.items') value = { items: [{ index: 0, stem: '内容题一', answer: 'A' }, { index: 1, stem: '内容题二', answer: 'B' }], total: 2, offset: 0, limit: 20 };
 		else if (ep === 'banks.removeItem') value = { index: 1, item: { stem: '内容题二', answer: 'B' }, total: 1 };
 		else if (ep === 'banks.restoreItem') value = { total: 2 };
@@ -1670,4 +1671,38 @@ test('【真实渲染】条件满足时运行页的开始按钮可点，且不�
 	assert.ok(start, '应有开始按钮');
 	assert.notEqual(start.props.disabled, true, 'fixture 配置有题干和选项，开始应可点');
 	assert.doesNotMatch(html, /还不能开始/);
+});
+
+
+test('【真实渲染】手动添加一题后点「撤销」→ 调 undoAdd（带本次 addId）', async () => {
+	resetHooks();
+	const { Page, calls } = makeHarness();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '② 题库').props.onClick();
+	await renderSettled(Page);
+	const sel = collectSelects(Page()).find((p) => p.onChange);
+	if (sel) sel.onChange({ target: { value: 'b1' } });
+	await renderSettled(Page);
+	const sum = collectClickables(Page()).find((c) => textOf(c.props) === '手动添加一题');
+	assert.ok(sum, '应有「手动添加一题」');
+	sum.props.onClick({ preventDefault() {} });
+	await renderSettled(Page);
+	const byPh = (ph) => collectInputs(Page()).find((p) => p.placeholder === ph);
+	byPh('题干').onChange({ target: { value: '手动录入的题' } });
+	await renderSettled(Page);
+	for (const L of ['A', 'B']) { byPh('选项 ' + L).onChange({ target: { value: '选项' + L } }); await renderSettled(Page); }
+	byPh('答案，如 B').onChange({ target: { value: 'A' } });
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '添加到题库').props.onClick();
+	await renderSettled(Page);
+	const add = calls.find((c) => c.endpoint === 'banks.addItem');
+	assert.ok(add, '应调用 banks.addItem');
+	assert.equal(add.payload.stem, '手动录入的题');
+	const undo = collectClickables(Page()).find((c) => textOf(c.props) === '撤销');
+	assert.ok(undo, '真正写入后提示条应出现「撤销」');
+	undo.props.onClick();
+	await renderSettled(Page);
+	const u = calls.find((c) => c.endpoint === 'banks.undoAdd');
+	assert.ok(u, '应调用 banks.undoAdd');
+	assert.deepEqual([u.payload.bankId, u.payload.addId], ['b1', 'add-manual']);
 });
