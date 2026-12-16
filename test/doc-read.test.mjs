@@ -170,7 +170,8 @@ test('bytesToText：PDF/doc/xls 给出可执行的下一步，而不是一句"�
 			assert.ok(err.message.length > 0);
 		}
 	};
-	assertHint(Buffer.from('%PDF-1.7 x'), 'a.pdf', 'pdf');
+	// 没有文字层的 PDF：明确报 pdf-scan，不输出乱码
+	assertHint(Buffer.from('%PDF-1.7 x'), 'a.pdf', 'pdf-scan');
 	assertHint(Buffer.from([0xd0, 0xcf, 0x11, 0xe0]), 'a.doc', 'doc');
 	assertHint(Buffer.from([0xd0, 0xcf, 0x11, 0xe0]), 'a.xls', 'xls');
 	assertHint(Buffer.from([0x00, 0x01, 0x02, 0x00]), 'a.bin', 'unknown');

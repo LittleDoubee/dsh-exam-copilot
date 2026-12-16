@@ -95,6 +95,32 @@ test('screenBoxToViewport 是 toScreenPoint 的逆运算（含 dpr 与哨兵 ori
 	assert.equal(s.x, 300);
 });
 
+test('模板校验：签名全中通过；全不中报 TEMPLATE_STALE；部分中标 partial；0 题报过期', async () => {
+	const { templateSignature, checkTemplate, TEMPLATE_MAX_AGE_MS } = await import('../lib/core/tutor-sources.js');
+	const q4 = { qtype: 'single', options: [1, 2, 3, 4] };
+	const q2 = { qtype: 'judge', options: [1, 2] };
+	const t = { confirmedAt: Date.now(), ...templateSignature([q4, q4]) };
+	assert.deepEqual(t.signature, ['single:4']);
+	assert.equal(t.optionCount, 4);
+	assert.deepEqual(checkTemplate(t, [q4]), { ok: true, stale: null });
+	assert.equal(checkTemplate(t, [q2]).code, 'TEMPLATE_STALE');
+	assert.equal(checkTemplate(t, [q4, q2]).stale, 'partial');
+	assert.equal(checkTemplate(t, []).code, 'TEMPLATE_STALE');
+	assert.equal(checkTemplate({ ...t, confirmedAt: Date.now() - TEMPLATE_MAX_AGE_MS - 1 }, [q4]).stale, 'old');
+	const legacy = checkTemplate({ version: 1, confirmedAt: Date.now() }, [q4]);
+	assert.equal(legacy.ok, true);
+	assert.deepEqual(legacy.backfill.signature, ['single:4']);
+});
+
+test('detectLayout：长页多题为 scroll；单题带下一题按钮或进度为 paged', async () => {
+	const { detectLayout } = await import('../lib/core/tutor-sources.js');
+	assert.equal(detectLayout({ viewportHeight: 800, scrollHeight: 4000 }, 5), 'scroll');
+	assert.equal(detectLayout({ viewportHeight: 800, scrollHeight: 800, nextButtonCandidates: [{}] }, 1), 'paged');
+	assert.equal(detectLayout({ viewportHeight: 800, scrollHeight: 800, progressTexts: ['第 3 题'] }, 1), 'paged');
+	assert.equal(detectLayout({ viewportHeight: 800, scrollHeight: 820 }, 3), 'scroll');
+	assert.equal(detectLayout({}, 0), 'paged');
+});
+
 test('来源文件损坏按空库处理', () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dshec-tsrc-'));
 	try {

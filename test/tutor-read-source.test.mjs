@@ -89,6 +89,97 @@ test('容器节点变了（fingerprint 不符）报 CONTAINER_LOST，不静默�
 	assert.equal(r.error.code, 'CONTAINER_LOST');
 });
 
+test('确认时模板记下 signature/optionCount；结构变了读题报 TEMPLATE_STALE', async () => {
+	const { state, deps, h } = setup();
+	const p = await h['tutor.sources.pick']({});
+	const c = await h['tutor.sources.confirm']({ draftId: p.value.draftId });
+	assert.equal(c.ok, true);
+	assert.ok(Array.isArray(c.value.template.signature) && c.value.template.signature.length > 0);
+	assert.equal(c.value.template.optionCount, 4);
+	assert.equal('sig' in c.value, false, '草稿内部字段不落盘');
+	deps.tutorSources.upsert({ id: c.value.id, template: { ...c.value.template, signature: ['single:7'] } });
+	const r = await h['tutor.read']({});
+	assert.equal(r.ok, false);
+	assert.equal(r.error.code, 'TEMPLATE_STALE');
+	void state;
+});
+
+test('部分题目结构不符：照常返回，tutor.read 透传 stale=partial', async () => {
+	const { state, deps, h } = setup();
+	const p = await h['tutor.sources.pick']({});
+	const c = await h['tutor.sources.confirm']({ draftId: p.value.draftId });
+	const real = c.value.template.signature;
+	deps.tutorSources.upsert({ id: c.value.id, template: { ...c.value.template, signature: [...real, 'judge:2'] } });
+	const ok1 = await h['tutor.read']({});
+	assert.equal(ok1.ok, true, JSON.stringify(ok1));
+	assert.equal(ok1.value.stale, null);
+	// 第二题改成 2 个选项：一题符合模板、一题不符 → partial
+	deps.tutorSources.upsert({ id: c.value.id, template: { ...c.value.template, signature: real } });
+	const g2 = state.raw.controlGroups[1];
+	g2.controls = g2.controls.slice(0, 2);
+	state.raw.textGroups[1].items = state.raw.textGroups[1].items.slice(0, 2);
+	const r = await h['tutor.read']({});
+	assert.equal(r.ok, true, JSON.stringify(r));
+	assert.equal(r.value.stale, 'partial');
+});
+
+test('旧模板没有 signature：首次读成功后补上', async () => {
+	const { deps, h } = setup();
+	const p = await h['tutor.sources.pick']({});
+	const c = await h['tutor.sources.confirm']({ draftId: p.value.draftId });
+	deps.tutorSources.upsert({ id: c.value.id, template: { version: 1, confirmedAt: Date.now() } });
+	const r = await h['tutor.read']({});
+	assert.equal(r.ok, true, JSON.stringify(r));
+	const saved = deps.tutorSources.get(c.value.id);
+	assert.ok(Array.isArray(saved.template.signature) && saved.template.signature.length > 0);
+	assert.equal(saved.template.optionCount, 4);
+});
+
+test('自动找答题区域：不框选、注入 auto 定位，预览含容器内的题且确认后可读', async () => {
+	const { state, deps, h } = setup();
+	let picked = 0;
+	deps.engineClient = async () => ({ pickZones: async () => { picked++; return { ok: false }; } });
+	const p = await h['tutor.sources.auto']({});
+	assert.equal(p.ok, true, JSON.stringify(p));
+	assert.equal(picked, 0, '自动找不弹框选');
+	assert.equal(p.value.total, 2);
+	assert.ok(state.exprs.some((e) => e.includes('"auto":true')));
+	assert.ok(['paged', 'scroll'].includes(p.value.draft.layout));
+	const c = await h['tutor.sources.confirm']({ draftId: p.value.draftId });
+	assert.equal(c.ok, true);
+	const r = await h['tutor.read']({});
+	assert.equal(r.ok, true, JSON.stringify(r));
+	assert.equal(r.value.questions.length, 2);
+});
+
+test('自动找不到控件：提示改用框选', async () => {
+	const { state, h } = setup();
+	state.found = false;
+	const r = await h['tutor.sources.auto']({});
+	assert.equal(r.error.code, 'CONTAINER_LOST');
+	assert.match(r.error.message, /框选答题区域/);
+});
+
+test('文件来源：txt 字节一次读出全部题，不下发答案，layout=file', async () => {
+	const { h } = setup();
+	const txt = '1. 第一题\nA. 甲\nB. 乙\n答案：A\n\n2. 第二题\nA. 丙\nB. 丁\nC. 戊\n答案：C\n';
+	const r = await h['tutor.read']({ fileBytes: Buffer.from(txt, 'utf8').toString('base64'), fileName: 'a.txt' });
+	assert.equal(r.ok, true, JSON.stringify(r));
+	assert.equal(r.value.layout, 'file');
+	assert.equal(r.value.questions.length, 2);
+	assert.match(r.value.questions[0].question.stem, /第一题/);
+	assert.equal(r.value.questions[1].question.options.length, 3);
+	assert.equal(JSON.stringify(r.value).includes('答案'), false, '答案不下发');
+	assert.equal('answer' in r.value.questions[0].question, false);
+});
+
+test('文件来源：切不出题给出可操作提示', async () => {
+	const { h } = setup();
+	const r = await h['tutor.read']({ fileBytes: Buffer.from('随便一段没有题号的文字', 'utf8').toString('base64'), fileName: 'a.txt' });
+	assert.equal(r.ok, false);
+	assert.ok(['READ_FAILED', 'EMPTY', 'PARSE_FAILED'].includes(r.error.code), r.error.code);
+});
+
 test('其他站点没有来源时回退旧逻辑（不报来源错误）', async () => {
 	const { state, h } = setup();
 	const p = await h['tutor.sources.pick']({});
