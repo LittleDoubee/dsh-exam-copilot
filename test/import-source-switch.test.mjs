@@ -371,7 +371,7 @@ function html(h) {
 /** 进入题库页并选中一个题库（导入动作的前置条件）。 */
 async function gotoBank(h) {
 	await settle(h);
-	const tab = collectClickables(h.Page()).find((c) => textOf(c.props) === '题库');
+	const tab = collectClickables(h.Page()).find((c) => textOf(c.props) === '② 题库');
 	assert.ok(tab, '应有「题库」页签');
 	tab.props.onClick();
 	await settle(h);
@@ -384,19 +384,15 @@ async function gotoBank(h) {
 
 /** 展开「或：直接填路径 / 粘贴文本」。 */
 async function openAdvanced(h) {
-	const toggle = collectClickables(h.Page()).find((c) => textOf(c.props).includes('直接填路径') || textOf(c.props).includes('收起'));
+	const toggle = collectClickables(h.Page()).find((c) => textOf(c.props).includes('或粘贴文本') || textOf(c.props).includes('收起'));
 	assert.ok(toggle, '应有展开高级输入区的开关');
 	toggle.props.onClick();
 	await settle(h);
 }
 
 /** 切换「粘贴文本 / 文件路径」下拉。 */
-async function setImportMode(h, mode) {
-	const sel = collectSelects(h.Page()).find((p) => hasOptionValue(p, 'file') && hasOptionValue(p, 'paste'));
-	assert.ok(sel, '应有导入方式下拉框');
-	sel.onChange({ target: { value: mode } });
-	await settle(h);
-}
+/** 只剩粘贴一种来源：保留调用点，不再切换。 */
+async function setImportMode() {}
 
 /** 模拟真实拖放：走拖入区的原生 drop 监听。 */
 async function dropFile(h, file) {
@@ -449,61 +445,6 @@ function clickButton(h, needle) {
 
 /* ── 场景 A：拖入文件 → 改填路径 → 确认入库 ───────────────── */
 
-test('场景A：拖入文件后改填路径，入库请求用新路径，不再带旧拖入字节', async () => {
-	resetHooks();
-	const h = makeHarness();
-	await gotoBank(h);
-
-	// 1) 拖入文件
-	await dropFile(h, FILE_ONE);
-	let view = html(h);
-	assert.match(view, /已收到：/, '拖入后应显示已收到的文件名');
-	assert.match(view, /拖入的题库\.txt/, '应显示拖入的文件名');
-
-	const afterDrop = importCalls(h);
-	assert.equal(afterDrop.length, 1, '拖入应触发一次试切分');
-	assert.equal(afterDrop[0].payload.fileBytes, FILE_ONE_B64, '拖入的试切分必须带文件字节');
-
-	// 2) 展开高级区、切到「文件路径」、填新路径
-	await openAdvanced(h);
-	await setImportMode(h, 'file');
-	const pathInput = findInputByPlaceholder(h.Page(), h.window.__DSHEC_UI__, '题库文件的完整路径');
-	assert.ok(pathInput, '应有路径输入框');
-	pathInput.onChange(TARGET_PATH);
-	await settle(h);
-
-	// 2b) 来源一变，旧预览必须失效 —— 否则「确认入库」点下去提交的是上一份内容的预览。
-	const commitBtn = collectClickables(h.Page()).find((c) => textOf(c.props).includes('确认入库'));
-	assert.ok(commitBtn, '应有「确认入库」按钮');
-	assert.equal(commitBtn.props.disabled, true, '来源改了之后旧预览必须失效，「确认入库」应禁用直到重新试切分');
-
-	// 3) 核心断言：试切分的请求必须走新填的路径，不能再带上一次拖入的字节。
-	//    这条放在最前面 —— 它才是那个 bug 的本体：
-	//    界面上用户已经改了路径，但请求里静默塞的仍是旧文件的字节。
-	clickButton(h, '试切分');
-	await settle(h);
-	const dryCalls = importCalls(h);
-	const dry = dryCalls[dryCalls.length - 1];
-	assert.equal(dry.payload.dryRun, true, '试切分请求');
-	assert.equal(dry.payload.fileBytes, undefined, '试切分不得再带上一次拖入的字节（静默用旧 importBytes）');
-	assert.equal(dry.payload.filePath, TARGET_PATH, '试切分必须用新填的路径');
-	assert.equal(dry.payload.text, undefined, '试切分不应带粘贴文本');
-
-	// 4) 确认入库：请求同样必须走路径
-	clickButton(h, '确认入库');
-	await settle(h);
-	const all = importCalls(h);
-	const commit = all[all.length - 1];
-	assert.equal(commit.payload.dryRun, false, '确认入库请求');
-	assert.equal(commit.payload.fileBytes, undefined, '确认入库不得再带上一次拖入的字节（静默用旧 importBytes）');
-	assert.equal(commit.payload.filePath, TARGET_PATH, '确认入库必须用新填的路径');
-	assert.equal(commit.payload.text, undefined, '确认入库不应带粘贴文本');
-	assert.equal(commit.payload.bankId, BANK_ID, '必须入库到当前题库');
-
-	// 5) 界面同步：暂存的拖入文件必须显示为已失效，不能让人以为它还在生效
-	view = html(h);
-	assert.doesNotMatch(view, /已收到：/, '改填路径后，拖入的文件必须失效，不能再显示为已收到');
-});
 
 /* ── 场景 B：拖入文件 → 改粘贴文本 → 确认入库 ─────────────── */
 
@@ -527,7 +468,7 @@ test('场景B：拖入文件后改粘贴文本，入库请求用新文本，不�
 	// 3) 核心断言：试切分与入库的请求都必须走新粘贴的文本。
 	//    界面上用户已经改了文本，但请求里静默塞的仍是旧文件的字节 ——
 	//    这才是那个 bug 的本体，界面文案只是它的表征。
-	clickButton(h, '试切分');
+	clickButton(h, '预览');
 	await settle(h);
 	const dryCalls = importCalls(h);
 	const dry = dryCalls[dryCalls.length - 1];
@@ -550,26 +491,6 @@ test('场景B：拖入文件后改粘贴文本，入库请求用新文本，不�
 
 /* ── 场景 C：单一来源 ───────────────────────────────────── */
 
-test('场景C1：纯路径导入 —— 请求只带 filePath', async () => {
-	resetHooks();
-	const h = makeHarness();
-	await gotoBank(h);
-
-	await openAdvanced(h);
-	await setImportMode(h, 'file');
-	const pathInput = findInputByPlaceholder(h.Page(), h.window.__DSHEC_UI__, '题库文件的完整路径');
-	assert.ok(pathInput, '应有路径输入框');
-	pathInput.onChange(TARGET_PATH);
-	await settle(h);
-
-	clickButton(h, '试切分');
-	await settle(h);
-	const calls = importCalls(h);
-	const p = calls[calls.length - 1].payload;
-	assert.equal(p.filePath, TARGET_PATH);
-	assert.equal(p.fileBytes, undefined, '纯路径不该带字节');
-	assert.equal(p.text, undefined, '纯路径不该带文本');
-});
 
 test('场景C2：纯粘贴导入 —— 请求只带 text', async () => {
 	resetHooks();
@@ -583,7 +504,7 @@ test('场景C2：纯粘贴导入 —— 请求只带 text', async () => {
 	textArea.onChange(TARGET_TEXT);
 	await settle(h);
 
-	clickButton(h, '试切分');
+	clickButton(h, '预览');
 	await settle(h);
 	const calls = importCalls(h);
 	const p = calls[calls.length - 1].payload;
@@ -615,113 +536,50 @@ test('场景C3：纯拖入导入 —— 请求只带 fileBytes/fileName', async 
 	assert.doesNotMatch(view, /已收到：/, '入库成功后不该还显示已收到文件');
 });
 
-test('场景C3b：纯拖入后若再改路径，来源必须切到路径（拖入 → 路径 的最小切换）', async () => {
-	resetHooks();
-	const h = makeHarness();
-	await gotoBank(h);
-
-	await dropFile(h, FILE_ONE);
-	await openAdvanced(h);
-	await setImportMode(h, 'file');
-	const pathInput = findInputByPlaceholder(h.Page(), h.window.__DSHEC_UI__, '题库文件的完整路径');
-	assert.ok(pathInput, '应有路径输入框');
-	pathInput.onChange(TARGET_PATH);
-	await settle(h);
-
-	clickButton(h, '试切分');
-	await settle(h);
-	const calls = importCalls(h);
-	const p = calls[calls.length - 1].payload;
-	assert.equal(p.filePath, TARGET_PATH, '改路径后必须走路径');
-	assert.equal(p.fileBytes, undefined, '改路径后不得再带拖入字节');
-});
 
 /* ── 场景 D：来源切换的其它方向 ─────────────────────────── */
 
-test('场景D1：路径 → 粘贴 切换，入库请求用文本，不再带路径', async () => {
+
+test('场景D2：拖入 → 改粘贴 → 重新拖入，来源必须回到新拖入的文件', async () => {
 	resetHooks();
 	const h = makeHarness();
 	await gotoBank(h);
-
+	await dropFile(h, FILE_ONE);
 	await openAdvanced(h);
-	await setImportMode(h, 'file');
-	const pathInput = findInputByPlaceholder(h.Page(), h.window.__DSHEC_UI__, '题库文件的完整路径');
-	assert.ok(pathInput, '应有路径输入框');
-	pathInput.onChange(TARGET_PATH);
-	await settle(h);
-
-	// 切到粘贴模式并输入文本
-	await setImportMode(h, 'paste');
 	const textArea = findInputByPlaceholder(h.Page(), h.window.__DSHEC_UI__, '题干内容');
 	assert.ok(textArea, '应有粘贴文本框');
 	textArea.onChange(TARGET_TEXT);
 	await settle(h);
-
-	clickButton(h, '试切分');
-	await settle(h);
-	const calls = importCalls(h);
-	const p = calls[calls.length - 1].payload;
-	assert.equal(p.text, TARGET_TEXT, '切到粘贴后必须走文本');
-	assert.equal(p.filePath, undefined, '切到粘贴后不得再带路径');
-	assert.equal(p.fileBytes, undefined, '不应带拖入字节');
-});
-
-test('场景D2：拖入 → 改路径 → 重新拖入，来源必须回到新拖入的文件', async () => {
-	resetHooks();
-	const h = makeHarness();
-	await gotoBank(h);
-
-	await dropFile(h, FILE_ONE);
-	await openAdvanced(h);
-	await setImportMode(h, 'file');
-	const pathInput = findInputByPlaceholder(h.Page(), h.window.__DSHEC_UI__, '题库文件的完整路径');
-	assert.ok(pathInput, '应有路径输入框');
-	pathInput.onChange(TARGET_PATH);
-	await settle(h);
-
-	// 再拖一个文件进来：新的文件应当成为生效来源
 	const fileTwo = makeFakeFile('第二个题库.txt', 'FILE-TWO-CONTENT');
 	const fileTwoB64 = Buffer.from('FILE-TWO-CONTENT', 'utf8').toString('base64');
 	await dropFile(h, fileTwo);
-
 	clickButton(h, '确认入库');
 	await settle(h);
 	const calls = importCalls(h);
 	const commit = calls[calls.length - 1];
 	assert.equal(commit.payload.fileBytes, fileTwoB64, '重新拖入后必须用新文件的字节');
 	assert.equal(commit.payload.fileName, '第二个题库.txt', '重新拖入后必须用新文件名');
-	assert.equal(commit.payload.filePath, undefined, '重新拖入后不得再带之前填的路径');
+	assert.equal(commit.payload.text, undefined, '重新拖入后不得再带之前粘贴的文本');
 });
 
-test('场景D3：拖入 → 改路径 → 把路径清空，入库不得静默回退到旧字节', async () => {
-	// 这条是「静默」的精确刻画：用户改过路径之后又把它清空，
-	// 此时**不应该**回退到之前那个文件 —— 要么按当前（空）输入明确报错，
-	// 要么按用户显式重选的文件。绝不能悄悄拿旧字节顶上。
+test('场景D3：拖入 → 粘贴 → 把文本清空，入库不得静默回退到旧字节', async () => {
 	resetHooks();
 	const h = makeHarness();
 	await gotoBank(h);
-
 	await dropFile(h, FILE_ONE);
 	await openAdvanced(h);
-	await setImportMode(h, 'file');
-	const pathInput = findInputByPlaceholder(h.Page(), h.window.__DSHEC_UI__, '题库文件的完整路径');
-	assert.ok(pathInput, '应有路径输入框');
-	pathInput.onChange(TARGET_PATH);
+	const textArea = findInputByPlaceholder(h.Page(), h.window.__DSHEC_UI__, '题干内容');
+	assert.ok(textArea, '应有粘贴文本框');
+	textArea.onChange(TARGET_TEXT);
 	await settle(h);
-	pathInput.onChange('');
+	textArea.onChange('');
 	await settle(h);
-
-	// 路径已清空 —— 此时「确认入库」不该还能带着旧字节点下去。
 	const before = importCalls(h).length;
-	clickButton(h, '试切分');
+	const btn = collectClickables(h.Page()).find((c) => textOf(c.props) === '预览');
+	if (btn && btn.props.disabled !== true) btn.props.onClick();
 	await settle(h);
-	const after = importCalls(h);
-
-	// 允许两种合法结局：① 明确拒绝（不再发请求）；② 发了请求但绝不带旧字节。
-	// 绝不允许的是：发了请求且带的是那次拖入的旧字节。
-	for (const c of after.slice(before)) {
-		assert.notEqual(c.payload.fileBytes, FILE_ONE_B64, '路径清空后不得回退到旧拖入字节');
-		assert.equal(c.payload.fileBytes, undefined, '路径清空后不得再带拖入字节');
+	for (const c of importCalls(h).slice(before)) {
+		assert.equal(c.payload.fileBytes, undefined, '文本清空后不得回退到旧拖入字节');
 	}
 });
 
@@ -869,7 +727,7 @@ test('场景H：先挂载拖入区（无题库）→ 再选题库 → 拖入，�
 	await settle(h);
 
 	// 进题库页。注意：**先不选题库**，此时 bankId 为 null。
-	const tab = collectClickables(h.Page()).find((c) => textOf(c.props) === '题库');
+	const tab = collectClickables(h.Page()).find((c) => textOf(c.props) === '② 题库');
 	assert.ok(tab, '应有「题库」页签');
 	tab.props.onClick();
 	await settle(h);

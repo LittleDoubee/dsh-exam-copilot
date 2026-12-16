@@ -161,7 +161,7 @@ test('自检块与面板预览均已删除：全屏预览是唯一自检入口',
 
 	// 3) 引导文案改为指向全屏预览
 	assert.ok(
-		/框对不对、OCR 读得对不对，都用上面的「全屏预览」看/.test(src),
+		/用「全屏预览」检查框对不对/.test(src),
 		'应有引导用户去「全屏预览」做自检的文案'
 	);
 });
@@ -211,7 +211,14 @@ test('渲染辅助函数里不能有 hook（否则切换 tab 会白屏）', () =
 
 	// dshec_Page 是**真正的组件**（由 react.createElement 渲染），里面的 hook 合法。
 	// 其余 dshec_xxx 都是被条件调用的纯渲染辅助函数，不能有 hook。
-	const COMPONENTS = new Set(['dshec_Page']);
+	// dshec_ManualAddItem 通过 dshec_el(dshec_ManualAddItem, …) 挂载，是独立组件，hook 合法
+	const COMPONENTS = new Set(['dshec_Page', 'dshec_ManualAddItem', 'dshec_BankItems']);
+	// 独立组件绝不能被当普通函数直接调用（那样 hook 会算进父组件，条件渲染时白屏）
+	for (const c of COMPONENTS) {
+		if (c === 'dshec_Page') continue;
+		const direct = [...src.matchAll(new RegExp('(?<!function )\\b' + c + '\\(', 'g'))];
+		assert.equal(direct.length, 0, c + ' 只能以 dshec_el(' + c + ', …) 挂载，不能直接调用');
+	}
 
 	for (const fn of fns) {
 		// dshec_useXxx 是自定义 hook，只在 dshec_Page 顶层无条件调用，允许含 hook

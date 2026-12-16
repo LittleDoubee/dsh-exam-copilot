@@ -130,3 +130,37 @@ test('zonesByRole：来源缺失时按手圈优先', () => {
 	]);
 	assert.equal(m.options.w, 20, '没有 source 的按手圈处理');
 });
+
+test('removeManualZones: 只删手动区域，可按角色', async () => {
+	const { removeManualZones } = await import('../lib/core/zones.js');
+	const zs = [
+		{ role: 'all', source: 'manual' },
+		{ role: 'next', source: 'manual' },
+		{ role: 'options', source: 'auto' },
+		{ role: 'question', source: 'template' },
+	];
+	const a = removeManualZones(zs);
+	assert.deepEqual(a.removed, ['all', 'next']);
+	assert.deepEqual(a.zones.map((z) => z.role), ['options', 'question']);
+	const b = removeManualZones(zs, ['next']);
+	assert.deepEqual(b.removed, ['next']);
+	assert.equal(b.zones.length, 3);
+	assert.deepEqual(removeManualZones(null), { zones: [], removed: [] });
+});
+
+test('zones.clearManual: 清除并保存，配置不存在时报错', async () => {
+	const { hZonesClearManual } = await import('../lib/handlers/zones.js');
+	let saved = null;
+	const prof = { id: 'p1', zones: [{ role: 'next', source: 'manual' }, { role: 'options', source: 'auto' }] };
+	const d = {
+		store: { getProfile: (id) => (id === 'p1' ? prof : null), saveProfile: (p) => { saved = p; } },
+		ok: (v) => ({ ok: true, value: v }),
+		fail: (code, message) => ({ ok: false, error: { code, message } }),
+	};
+	const r = await hZonesClearManual(d, { profileId: 'p1' });
+	assert.equal(r.ok, true);
+	assert.deepEqual(r.value.removed, ['next']);
+	assert.deepEqual(saved.zones.map((z) => z.role), ['options']);
+	const miss = await hZonesClearManual(d, { profileId: 'nope' });
+	assert.equal(miss.ok, false);
+});

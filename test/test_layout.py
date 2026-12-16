@@ -921,5 +921,76 @@ class TimerDetection(unittest.TestCase):
 
 
 
+# 真机 OCR 原始行（mock/struct-filter.html，Edge 最大化 2560 宽，Windows OCR）。
+# 单选圆圈被读成字母 O；题干与真选项之间夹着「所属部门 A/B/C」干扰控件组。
+STRUCT_FILTER_ROWS = [
+    row("单选题", 620, 360, 54, 18),
+    row("1·根据《劳动合同法》，用人单位与劳动者订立劳动合同，应当以下列哪种方式为准？", 608, 416, 900, 24),
+    row("所属部门（请选择）", 628, 494, 163, 21),
+    row("OA·研发部OB·市场部", 636, 537, 258, 22),
+    row("OC·财务部", 928, 538, 112, 20),
+    row("OA书面形式", 628, 633, 160, 22),
+    row("口头形式", 701, 719, 88, 22),
+    row("OB", 628, 720, 46, 20),
+    row("OC", 628, 806, 46, 20),
+    row("均可，无强制要求", 699, 806, 180, 22),
+    row("微信聊天记录即可", 698, 893, 180, 22),
+    row("OD", 628, 894, 48, 19),
+    row("上一题", 1727, 1046, 61, 19),
+    row("下一题", 1867, 1042, 68, 27),
+    row("1/4", 599, 1047, 30, 18),
+    row("第1/4题", 1862, 262, 100, 21),
+]
+
+
+class MarkerAndDistractorTest(unittest.TestCase):
+    """回归：单选圆圈读成 O + 干扰控件组（struct-filter 真机数据）。"""
+
+    def test_marker_prefix_stripped(self):
+        cases = [("OA书面形式", "A"), ("OB", "B"), ("0C", "C"), ("○D 选项", "D"), ("口A 正确", "A"), ("A. 正确", "A")]
+        for text, want in cases:
+            with self.subTest(text=text):
+                self.assertEqual(layout._opt_letter(text), want)
+
+    def test_marker_does_not_eat_english_words(self):
+        for text in ("OBJECT", "Oracle", "OCR 识别", "0Default"):
+            with self.subTest(text=text):
+                self.assertIsNone(layout._opt_letter(text))
+
+    def test_options_cover_real_group_only(self):
+        opt = by_role(layout.detect(STRUCT_FILTER_ROWS))["options"]
+        self.assertLessEqual(opt["y"], 633, "选项框要包含 A 行")
+        self.assertGreaterEqual(opt["y"] + opt["h"], 894 + 19, "选项框要包含 D 行")
+        self.assertGreater(opt["y"], 537 + 22, "选项框不能框进干扰组")
+        self.assertGreaterEqual(opt["conf"], 0.9, "应按字母识别而不是按版面推断")
+        self.assertGreaterEqual(opt["x"] + opt["w"], 698 + 180, "选项正文要在框内")
+
+    def test_question_stops_before_distractor(self):
+        q = by_role(layout.detect(STRUCT_FILTER_ROWS))["question"]
+        self.assertLessEqual(q["y"], 416, "题干框要包含题干行")
+        self.assertGreaterEqual(q["y"] + q["h"], 416 + 24)
+        self.assertLess(q["y"] + q["h"], 494, "题干框不能延伸到「所属部门」")
+
+    def test_no_unlabeled_fallback(self):
+        res = layout.detect(STRUCT_FILTER_ROWS)
+        self.assertFalse(any("按版面对齐推断" in n for n in res["notes"]), res["notes"])
+        z = by_role(res)
+        for role in ("options", "question", "progress", "next", "prev"):
+            self.assertIn(role, z, role)
+
+    def test_prefers_compact_group_on_tie(self):
+        """干扰组 A 在上方很远处，真题 A-D 紧挨着：等长时取紧凑的一组。"""
+        rows = [
+            row("所属部门", 40, 100, 120),
+            row("A 研发部", 40, 130, 80),
+            row("5. 下列哪项正确？", 40, 400, 400),
+            row("A 甲", 40, 450, 80),
+            row("B 乙", 40, 485, 80),
+            row("C 丙", 40, 520, 80),
+        ]
+        opt = by_role(layout.detect(rows))["options"]
+        self.assertGreater(opt["y"], 130 + 20, "不能从干扰组的 A 起算")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

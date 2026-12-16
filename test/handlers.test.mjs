@@ -356,7 +356,8 @@ test('所有不依赖引擎的 handler 都不能抛代码级错误（覆盖盲�
 		let skipped = 0;
 		for (const h of handlers) {
 			// 会起 Python 引擎 / 浏览器 / 全屏窗的，单测里不能碰
-			if (/engineClient\(|browserLauncher/.test(h.body)) {
+			// ensureEngine 会拉起引擎；envPython/runPython 会起 Python 子进程
+			if (/engineClient\(|browserLauncher|ensureEngine\(|envPython\(|runPython\(/.test(h.body)) {
 				skipped += 1;
 				continue;
 			}

@@ -306,7 +306,7 @@ test('五个页签都渲染成按钮，且页签分派函数齐备', async () =>
 	await settle();
 	const html = render(mountOnce(Page).out);
 
-	for (const name of ['总览', '区域', '题库', '模型', '运行']) {
+	for (const name of ['总览', '① 识别区域', '② 题库', '③ 解题模型', '④ 运行']) {
 		assert.ok(html.includes(name), `缺页签「${name}」`);
 	}
 

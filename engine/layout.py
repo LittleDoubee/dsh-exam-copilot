@@ -86,7 +86,13 @@ BARE_LETTER_RE = re.compile(r"^\s*[\(（\[【]?\s*([A-Ha-h])\s*[\)）\]】]?\s*[
 GLUED_LETTER_RE = re.compile(r"^\s*([A-Ha-h])(?=[\u4e00-\u9fa5])")
 
 
+# 单选圆圈 / 复选方框常被 OCR 读成 O、0、〇、口 等，贴在字母前面：「OA书面形式」「OB」。
+# 只在后面紧跟单个 A-H（且其后不是拉丁字母）时剥掉，避免误伤 OBJECT 这类英文词。
+MARKER_HEAD_RE = re.compile(r"^\s*[Oo0ＯＯ〇○◯●◉□■☐口]\s*(?=[A-Ha-h](?![A-Za-z]))")
+
+
 def _opt_letter(text):
+    text = MARKER_HEAD_RE.sub("", text, count=1)
     m = OPT_RE.match(text)
     if m:
         return (m.group(1) or m.group(2)).upper()
@@ -146,7 +152,10 @@ def _option_block(rows):
             if ord(l) == want:
                 seq.append(r)
                 want += 1
-        if len(seq) > len(best):
+        # 等长时取纵向更紧凑的一组：干扰控件组（如「所属部门 A/B/C」）的 A 会和
+        # 真题的 B/C/D 拼成等长序列，跨度大得多；真题的 A..D 是紧挨着的。
+        span = lambda s: max(r["y"] for r in s) - min(r["y"] for r in s)
+        if len(seq) > len(best) or (best and len(seq) == len(best) and span(seq) < span(best)):
             best = seq
     if len(best) < 2:
         return [], []
@@ -258,6 +267,12 @@ def _detect_question(rows, used, opt_rows, block, prog_rows, timer_rows):
             break
         seg.append(r)
     seg.reverse()
+    # 题干与选项之间可能夹着别的控件组（「所属部门（请选择） A/B/C」）：
+    # 带选项字母的行不属于题干；题干以问号收尾时，截到问号行为止。
+    seg = [r for r in seg if not _opt_letter(r["text"])]
+    q_end = [i for i, r in enumerate(seg) if r["text"].rstrip().endswith(("？", "?"))]
+    if q_end:
+        seg = seg[: q_end[-1] + 1]
     if not seg:
         return None
     conf = 0.6
