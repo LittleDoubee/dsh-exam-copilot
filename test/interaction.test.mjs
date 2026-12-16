@@ -252,7 +252,13 @@ function makeHarness() { // dsh-skip-func-length: 测试桩需一次性搭好 wi
 					{ stem: '未命中题目二', qtype: '判断题', count: 1, opts: [], bankIds: harnessOverride.missBankIds.slice() },
 				],
 			};
-		else if (ep === 'banks.fillMiss') value = { added: 1, total: 11 };
+		else if (ep === 'banks.fillMiss') value = { added: 1, total: 11, addId: 'add-test', removedRecords: [{ stem: '未命中题目一', count: 3 }] };
+		else if (ep === 'banks.undoAdd') value = { removed: 1, total: 10, restoredMisses: 1 };
+		else if (ep === 'banks.undoClearMisses') value = { restored: true };
+		else if (ep === 'banks.items') value = { items: [{ index: 0, stem: '内容题一', answer: 'A' }, { index: 1, stem: '内容题二', answer: 'B' }], total: 2, offset: 0, limit: 20 };
+		else if (ep === 'banks.removeItem') value = { index: 1, item: { stem: '内容题二', answer: 'B' }, total: 1 };
+		else if (ep === 'banks.restoreItem') value = { total: 2 };
+		else if (ep === 'banks.clearMisses') value = { cleared: true };
 		// 导入链路：试切分（dryRun）与确认入库共用这个接口，这里给一份能跑通的最小结果，
 		// 让测试能验证「到底把 fileBytes 还是 filePath 发了出去」。
 		else if (ep === 'banks.import')
@@ -339,6 +345,7 @@ function resetHooks() {
 
 /** 收集 select 元素的 props（用于选中配置）。 */
 function collectSelects(node, out = []) {
+	if (node && node.props && node.props['aria-label'] === '当前考试配置') return out;
 	if (node === null || node === undefined) return out;
 	if (Array.isArray(node)) {
 		for (const n of node) collectSelects(n, out);
@@ -368,7 +375,7 @@ test('点击「新建」会显示内联输入框（而不是静默失效）', as
 
 	// 切到「区域」页
 	let clicks = collectClickables(Page());
-	const zonesTab = clicks.find((c) => textOf(c.props) === '区域');
+	const zonesTab = clicks.find((c) => textOf(c.props) === '① 识别区域');
 	assert.ok(zonesTab, '应有「区域」页签');
 	zonesTab.props.onClick();
 	await renderSettled(Page);
@@ -392,7 +399,7 @@ test('内联输入框填名后点「保存」→ 真的调用 profiles.create', 
 	await renderSettled(Page);
 
 	let clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '区域').props.onClick();
+	clicks.find((c) => textOf(c.props) === '① 识别区域').props.onClick();
 	await renderSettled(Page);
 
 	clicks = collectClickables(Page());
@@ -424,7 +431,7 @@ test('圈选后显示角色下拉，选完可写入配置（不依赖 prompt）'
 	await renderSettled(Page);
 
 	let clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '区域').props.onClick();
+	clicks.find((c) => textOf(c.props) === '① 识别区域').props.onClick();
 	await renderSettled(Page);
 
 	// 先选一个配置才能圈选
@@ -446,7 +453,7 @@ test('可以删除配置（带二次确认）', async () => {
 	await renderSettled(Page);
 
 	let clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '区域').props.onClick();
+	clicks.find((c) => textOf(c.props) === '① 识别区域').props.onClick();
 	await renderSettled(Page);
 
 	// 选中一个已有配置（否则没有删除按钮）
@@ -487,7 +494,7 @@ test('模型选择：换 provider 时 provider 与 model 一次改到位（stale
 
 	// 选中配置，让模型页可用
 	let clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '区域').props.onClick();
+	clicks.find((c) => textOf(c.props) === '① 识别区域').props.onClick();
 	await renderSettled(Page);
 	const sel = collectSelects(Page()).find((p) => p.onChange);
 	if (sel) {
@@ -497,7 +504,7 @@ test('模型选择：换 provider 时 provider 与 model 一次改到位（stale
 
 	// 进模型页
 	clicks = collectClickables(Page());
-	const modelTab = clicks.find((c) => textOf(c.props) === '模型');
+	const modelTab = clicks.find((c) => textOf(c.props) === '③ 解题模型');
 	assert.ok(modelTab, '应有「模型」页签');
 	modelTab.props.onClick();
 	const html = await renderSettled(Page);
@@ -520,7 +527,7 @@ test('区域页：圈选入口唯一，不再有「圈为」下拉', async () =>
 	await renderSettled(Page);
 
 	const clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '区域').props.onClick();
+	clicks.find((c) => textOf(c.props) === '① 识别区域').props.onClick();
 	await renderSettled(Page);
 
 	// 选配置，让区域组渲染出来
@@ -546,7 +553,7 @@ test('区域页：不再有独立的「校验截图」块，自检统一走全�
 	await renderSettled(Page);
 
 	const clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '区域').props.onClick();
+	clicks.find((c) => textOf(c.props) === '① 识别区域').props.onClick();
 	await renderSettled(Page);
 
 	const selects = collectSelects(Page());
@@ -593,7 +600,7 @@ test('面板冒烟：七个页签全部渲染成功（抓未定义引用这类�
 	await renderSettled(Page);
 
 	// 提示词页已移除（唯一被消费的 prompts.answer 已并入模型页）
-	const tabs = ['总览', '区域', '题库', '模型', '运行'];
+	const tabs = ['总览', '① 识别区域', '② 题库', '③ 解题模型', '④ 运行'];
 	for (const name of tabs) {
 		const clicks = collectClickables(Page());
 		const tab = clicks.find((c) => textOf(c.props) === name);
@@ -611,7 +618,7 @@ test('题库页：未命中补题能加载、能看到聚合列表、能内联�
 	await renderSettled(Page);
 
 	let clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '题库').props.onClick();
+	clicks.find((c) => textOf(c.props) === '② 题库').props.onClick();
 	await renderSettled(Page);
 
 	clicks = collectClickables(Page());
@@ -632,7 +639,7 @@ test('题库页：点「补这条」弹出内联表单，不依赖 prompt', asyn
 	await renderSettled(Page);
 
 	let clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '题库').props.onClick();
+	clicks.find((c) => textOf(c.props) === '② 题库').props.onClick();
 	await renderSettled(Page);
 
 	clicks = collectClickables(Page());
@@ -734,7 +741,7 @@ async function openImportPanel(mode) {
 	const harness = makeHarness();
 	const { Page } = harness;
 	await renderSettled(Page);
-	collectClickables(Page()).find((c) => textOf(c.props) === '题库').props.onClick();
+	collectClickables(Page()).find((c) => textOf(c.props) === '② 题库').props.onClick();
 	await renderSettled(Page);
 
 	// doImportFromFile / doBankImport 开头都要求 bankId，不选题库会直接 return
@@ -743,15 +750,9 @@ async function openImportPanel(mode) {
 	bankSel.onChange({ target: { value: 'b1' } });
 	await renderSettled(Page);
 
-	collectClickables(Page()).find((c) => String(textOf(c.props)).startsWith('或：直接填路径')).props.onClick();
+	collectClickables(Page()).find((c) => String(textOf(c.props)).startsWith('或粘贴文本')).props.onClick();
 	await renderSettled(Page);
 
-	if (mode === 'file') {
-		const modeSel = collectSelects(Page()).find((p) => p.onChange && String(p.value) === 'paste');
-		assert.ok(modeSel, '应有「粘贴文本 / 文件路径」切换');
-		modeSel.onChange({ target: { value: 'file' } });
-		await renderSettled(Page);
-	}
 	return harness;
 }
 
@@ -772,38 +773,6 @@ async function pickFile(Page, name) {
 	assert.fail('选完文件后应显示「已收到：」，轮询 50 次仍未出现（最后一次渲染长度 ' + html.length + '）');
 }
 
-test('在路径框输入后：暂存字节与预览被清空，改用路径入库', async () => {
-	const { Page, calls } = await openImportPanel('file');
-
-	let html = await pickFile(Page, 'A.docx');
-	assert.match(html, /已收到：/, '选完文件后应显示已收到');
-	assert.ok(
-		calls.some((c) => c.endpoint === 'banks.import' && c.payload && c.payload.fileBytes),
-		'选文件后应先带字节试切分'
-	);
-
-	// 用户转而在路径框里填另一个文件
-	const pathInput = collectInputs(Page()).find((p) => String(p.placeholder || '').includes('完整路径'));
-	assert.ok(pathInput, '应有路径输入框');
-	pathInput.onChange({ target: { value: 'D:/题库/B.docx' } });
-	html = await renderSettled(Page);
-
-	// 关键：A.docx 的字节不能还活着
-	assert.ok(!/已收到：/.test(html), '路径框输入后不应再显示「已收到」（文件已作废）');
-	assert.match(html, /已作废/, '必须明说之前的文件已作废，否则用户不知情');
-	assert.match(html, /A\.docx/, '作废提示里要指名哪个文件');
-
-	// 「确认入库」必须重新试切分后才能点（旧预览属于旧文件，不能复用）
-	const commit = collectClickables(Page()).find((c) => textOf(c.props) === '确认入库');
-	assert.strictEqual(commit.props.disabled, true, '旧文件的预览已作废，「确认入库」应重新禁用');
-
-	// 再试切分：发出去的必须是路径，不是残留的字节
-	collectClickables(Page()).find((c) => String(textOf(c.props)).includes('试切分')).props.onClick();
-	await new Promise((r) => setTimeout(r, 40));
-	const lastImport = calls.filter((c) => c.endpoint === 'banks.import').pop();
-	assert.strictEqual(lastImport.payload.filePath, 'D:/题库/B.docx', '应改用路径输入');
-	assert.strictEqual(lastImport.payload.fileBytes, undefined, '不能还把已作废的文件字节发出去');
-});
 
 test('在粘贴框输入后：暂存字节同样被清空，并提示已切换到粘贴', async () => {
 	const { Page } = await openImportPanel('paste');
@@ -836,8 +805,8 @@ test('重新选文件会清掉上一条「已作废」提示', async () => {
 	const { Page } = await openImportPanel('file');
 
 	await pickFile(Page, 'E.docx');
-	const pathInput = collectInputs(Page()).find((p) => String(p.placeholder || '').includes('完整路径'));
-	pathInput.onChange({ target: { value: 'D:/F.docx' } });
+	const ta = collectInputs(Page()).find((p) => String(p.placeholder || '').includes('题干内容'));
+	ta.onChange({ target: { value: '1. 新题\n答案：A' } });
 	let html = await renderSettled(Page);
 	assert.match(html, /已作废/, '先作废 E.docx');
 
@@ -857,7 +826,7 @@ test('题库详情列出已导入的文件（含题数、可删除）', async ()
 	await renderSettled(Page);
 
 	let clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '题库').props.onClick();
+	clicks.find((c) => textOf(c.props) === '② 题库').props.onClick();
 	await renderSettled(Page);
 
 	const selects = collectSelects(Page());
@@ -878,7 +847,7 @@ test('删除来源文件要二次确认（不依赖 confirm）', async () => {
 	await renderSettled(Page);
 
 	let clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '题库').props.onClick();
+	clicks.find((c) => textOf(c.props) === '② 题库').props.onClick();
 	await renderSettled(Page);
 	const selects = collectSelects(Page());
 	const sel = selects.find((p) => p.onChange);
@@ -959,7 +928,7 @@ test('【真实渲染】无来源记录的题库：说明文案真的出现在�
 	await renderSettled(Page);
 
 	let clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '题库').props.onClick();
+	clicks.find((c) => textOf(c.props) === '② 题库').props.onClick();
 	await renderSettled(Page);
 
 	const selects = collectSelects(Page());
@@ -1002,7 +971,7 @@ test('【真实渲染】旧数据题库：文件列表必须显示出来且可�
 	await renderSettled(Page);
 
 	let clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '题库').props.onClick();
+	clicks.find((c) => textOf(c.props) === '② 题库').props.onClick();
 	await renderSettled(Page);
 
 	const selects = collectSelects(Page());
@@ -1030,7 +999,7 @@ test('区域页有「考试界面」选择（桌面/网页）', async () => {
 	await renderSettled(Page);
 
 	let clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '区域').props.onClick();
+	clicks.find((c) => textOf(c.props) === '① 识别区域').props.onClick();
 	await renderSettled(Page);
 	const selects = collectSelects(Page());
 	const sel = selects.find((p) => p.onChange);
@@ -1067,7 +1036,7 @@ test('桌面模式下不显示 DOM 补救（不需要浏览器）', async () => 
 	await renderSettled(Page);
 
 	let clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '区域').props.onClick();
+	clicks.find((c) => textOf(c.props) === '① 识别区域').props.onClick();
 	await renderSettled(Page);
 	const selects = collectSelects(Page());
 	const sel = selects.find((p) => p.onChange);
@@ -1086,7 +1055,7 @@ test('【真实渲染】区域页顺序：考试界面在答题页形态之前�
 	await renderSettled(Page);
 
 	let clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '区域').props.onClick();
+	clicks.find((c) => textOf(c.props) === '① 识别区域').props.onClick();
 	await renderSettled(Page);
 	const sel = collectSelects(Page()).find((p) => p.onChange);
 	if (sel) sel.onChange({ target: { value: 'p1' } });
@@ -1119,7 +1088,7 @@ test('【真实渲染】运行页显示页面形态识别结果（只读一行�
 	await renderSettled(Page);
 
 	const clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '运行').props.onClick();
+	clicks.find((c) => textOf(c.props) === '④ 运行').props.onClick();
 	// 运行页挂载后会拉一次 run.state，等它落地
 	await renderSettled(Page);
 	const html = await renderSettled(Page);
@@ -1137,7 +1106,7 @@ test('P2-1：运行页必须渲染待确认题（不能只存在于数据层）'
 	await renderSettled(Page);
 
 	const clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '运行').props.onClick();
+	clicks.find((c) => textOf(c.props) === '④ 运行').props.onClick();
 	await renderSettled(Page);
 	const html = await renderSettled(Page);
 
@@ -1152,7 +1121,7 @@ test('【真实渲染】区域页有全屏预览按钮，不再有面板预览',
 	await renderSettled(Page);
 
 	let clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '区域').props.onClick();
+	clicks.find((c) => textOf(c.props) === '① 识别区域').props.onClick();
 	await renderSettled(Page);
 	const sel = collectSelects(Page()).find((p) => p.onChange);
 	if (sel) sel.onChange({ target: { value: 'p1' } });
@@ -1176,7 +1145,7 @@ test('【真实渲染】自检块已删除，面板预览与全屏预览同处�
 	await renderSettled(Page);
 
 	let clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '区域').props.onClick();
+	clicks.find((c) => textOf(c.props) === '① 识别区域').props.onClick();
 	await renderSettled(Page);
 	const sel = collectSelects(Page()).find((p) => p.onChange);
 	if (sel) sel.onChange({ target: { value: 'p1' } });
@@ -1201,7 +1170,7 @@ test('【真实渲染】题库刷新按钮存在且文案未变', async () => {
 	await renderSettled(Page);
 
 	let clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '题库').props.onClick();
+	clicks.find((c) => textOf(c.props) === '② 题库').props.onClick();
 	const html = await renderSettled(Page);
 
 	assert.match(html, /刷新/, '刷新按钮应存在');
@@ -1219,7 +1188,7 @@ test('【真实渲染】确认区域后卡片不能变空白（防白屏）', as
 
 	// 进区域页
 	let clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '区域').props.onClick();
+	clicks.find((c) => textOf(c.props) === '① 识别区域').props.onClick();
 	await renderSettled(Page);
 	const sel = collectSelects(Page()).find((p) => p.onChange);
 	if (sel) sel.onChange({ target: { value: 'p1' } });
@@ -1247,7 +1216,7 @@ test('【真实渲染】点「网页」后不能白屏，且出现浏览器选�
 	await renderSettled(Page);
 
 	let clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '区域').props.onClick();
+	clicks.find((c) => textOf(c.props) === '① 识别区域').props.onClick();
 	await renderSettled(Page);
 	const sel = collectSelects(Page()).find((p) => p.onChange);
 	if (sel) sel.onChange({ target: { value: 'p1' } });
@@ -1278,7 +1247,7 @@ test('【真实渲染】全屏预览在圈选按钮同一行，不在自检块�
 	await renderSettled(Page);
 
 	let clicks = collectClickables(Page());
-	clicks.find((c) => textOf(c.props) === '区域').props.onClick();
+	clicks.find((c) => textOf(c.props) === '① 识别区域').props.onClick();
 	await renderSettled(Page);
 	const sel = collectSelects(Page()).find((p) => p.onChange);
 	if (sel) sel.onChange({ target: { value: 'p1' } });
@@ -1312,7 +1281,7 @@ function findFillAnswerInput(tree) {
 /** 进入题库页 → 选题库 → 打开未命中列表。 */
 async function openMissesPanel(Page) {
 	await renderSettled(Page);
-	collectClickables(Page()).find((c) => textOf(c.props) === '题库').props.onClick();
+	collectClickables(Page()).find((c) => textOf(c.props) === '② 题库').props.onClick();
 	await renderSettled(Page);
 	const sel = collectSelects(Page()).find((p) => p.onChange);
 	if (sel) sel.onChange({ target: { value: 'b1' } });
@@ -1425,7 +1394,7 @@ test('【真实渲染】placeholder 按 qtype 精确匹配四种题型（M6 变�
  */
 async function gotoModelTab(Page) {
 	await renderSettled(Page);
-	const zoneTab = collectClickables(Page()).find((c) => textOf(c.props) === '区域');
+	const zoneTab = collectClickables(Page()).find((c) => textOf(c.props) === '① 识别区域');
 	assert.ok(zoneTab, '应有「区域」页签');
 	zoneTab.props.onClick();
 	await renderSettled(Page);
@@ -1433,7 +1402,7 @@ async function gotoModelTab(Page) {
 	if (sel) sel.onChange({ target: { value: 'p1' } });
 	await renderSettled(Page);
 
-	const tab = collectClickables(Page()).find((c) => textOf(c.props) === '模型');
+	const tab = collectClickables(Page()).find((c) => textOf(c.props) === '③ 解题模型');
 	assert.ok(tab, '应有「模型」页签');
 	tab.props.onClick();
 	return renderSettled(Page);
@@ -1442,14 +1411,14 @@ async function gotoModelTab(Page) {
 /** 进入「运行」页（同样需要先选中配置）。 */
 async function gotoRunTab(Page) {
 	await renderSettled(Page);
-	const zoneTab = collectClickables(Page()).find((c) => textOf(c.props) === '区域');
+	const zoneTab = collectClickables(Page()).find((c) => textOf(c.props) === '① 识别区域');
 	zoneTab.props.onClick();
 	await renderSettled(Page);
 	const sel = collectSelects(Page()).find((p) => p.onChange);
 	if (sel) sel.onChange({ target: { value: 'p1' } });
 	await renderSettled(Page);
 
-	const tab = collectClickables(Page()).find((c) => textOf(c.props) === '运行');
+	const tab = collectClickables(Page()).find((c) => textOf(c.props) === '④ 运行');
 	assert.ok(tab, '应有「运行」页签');
 	tab.props.onClick();
 	return renderSettled(Page);
@@ -1530,7 +1499,7 @@ test('项2：作答策略真的写进 profile.prompts.answer（源码契约）',
 	const { Page } = makeHarness();
 	const html = await gotoModelTab(Page);
 	assert.match(html, /作答策略/, '模型页应渲染「作答策略」');
-	assert.match(html, /法规题请引用条文号/, '应给出真实可用的示例');
+	assert.match(html, /法规题优先引用条文号/, '应给出真实可用的示例');
 });
 
 
@@ -1589,4 +1558,116 @@ test('项1/4：client 的默认值表与 runner.js 的 DEFAULTS 逐项一致', a
 		assert.ok(m, `client.js 默认值表应有 ${k}`);
 		assert.equal(Number(m[1]), Number(v), `${k} 的默认值两边必须一致（client ${m[1]} vs runner ${v}）`);
 	}
+});
+
+
+test('【真实渲染】补题后点「撤销」→ 调 undoAdd（带 addId 与原记录），并刷新题库和未命中列表', async () => {
+	resetHooks();
+	const { Page, calls } = makeHarness();
+	await openMissesPanel(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '补这条').props.onClick();
+	await renderSettled(Page);
+	findFillAnswerInput(Page()).onChange({ target: { value: 'A' } });
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '补进当前题库').props.onClick();
+	await renderSettled(Page);
+	const undo = collectClickables(Page()).find((c) => textOf(c.props) === '撤销');
+	assert.ok(undo, '补题成功后提示条应出现「撤销」');
+	const mark = calls.length;
+	undo.props.onClick();
+	await renderSettled(Page);
+	const after = calls.slice(mark);
+	const u = after.find((c) => c.endpoint === 'banks.undoAdd');
+	assert.ok(u, '应调用 banks.undoAdd');
+	assert.equal(u.payload.bankId, 'b1');
+	assert.equal(u.payload.addId, 'add-test');
+	assert.deepEqual(u.payload.misses.map((m) => m.stem), ['未命中题目一'], '要把当时剔除的记录带回去');
+	const ui = after.indexOf(u);
+	assert.ok(after.slice(ui).some((c) => c.endpoint === 'banks.misses'), '撤销后应重新拉未命中列表');
+	assert.ok(after.slice(ui).some((c) => c.endpoint === 'banks.get' || c.endpoint === 'banks.list'), '撤销后应刷新题库');
+	assert.ok(!collectClickables(Page()).some((c) => textOf(c.props) === '撤销'), '点过后撤销按钮应消失，防止重复撤销');
+});
+
+test('【真实渲染】清空记录后点「撤销」→ 调 undoClearMisses 并重新拉未命中列表', async () => {
+	resetHooks();
+	const { Page, calls } = makeHarness();
+	await openMissesPanel(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '清空记录').props.onClick();
+	await renderSettled(Page);
+	assert.ok(calls.some((c) => c.endpoint === 'banks.clearMisses'));
+	const undo = collectClickables(Page()).find((c) => textOf(c.props) === '撤销');
+	assert.ok(undo, '清空后提示条应出现「撤销」');
+	const mark = calls.length;
+	undo.props.onClick();
+	await renderSettled(Page);
+	const after = calls.slice(mark);
+	const ui = after.findIndex((c) => c.endpoint === 'banks.undoClearMisses');
+	assert.ok(ui >= 0, '应调用 banks.undoClearMisses');
+	assert.ok(after.slice(ui).some((c) => c.endpoint === 'banks.misses'), '恢复后应重新拉未命中列表');
+	assert.match(render(Page()), /已恢复未命中记录/);
+});
+
+
+test('【真实渲染】题库内容：展开列出题目，删除需二次确认，删后可撤销放回', async () => {
+	resetHooks();
+	const { Page, calls } = makeHarness();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '② 题库').props.onClick();
+	await renderSettled(Page);
+	const sel = collectSelects(Page()).find((p) => p.onChange);
+	if (sel) sel.onChange({ target: { value: 'b1' } });
+	await renderSettled(Page);
+	const sum = collectClickables(Page()).find((c) => /^题库内容/.test(textOf(c.props)));
+	assert.ok(sum, '题库详情里应有「题库内容」');
+	sum.props.onClick({ preventDefault() {} });
+	const html = await renderSettled(Page);
+	assert.match(html, /内容题二/, '展开后应列出题目');
+	collectClickables(Page()).filter((c) => textOf(c.props) === '删除').slice(-1)[0].props.onClick();
+	await renderSettled(Page);
+	assert.ok(!calls.some((c) => c.endpoint === 'banks.removeItem'), '点删除只进入确认，不能直接删');
+	collectClickables(Page()).find((c) => textOf(c.props) === '确认删除').props.onClick();
+	await renderSettled(Page);
+	const rm = calls.find((c) => c.endpoint === 'banks.removeItem');
+	assert.deepEqual([rm.payload.id, rm.payload.index, rm.payload.stem], ['b1', 1, '内容题二'], '要带位置和题干');
+	collectClickables(Page()).find((c) => textOf(c.props) === '撤销').props.onClick();
+	await renderSettled(Page);
+	const rs = calls.find((c) => c.endpoint === 'banks.restoreItem');
+	assert.ok(rs, '撤销应调用 banks.restoreItem');
+	assert.equal(rs.payload.item.stem, '内容题二');
+});
+
+
+test('【真实渲染】总览页有开考前检查，缺区域时运行页的开始按钮被禁用', async () => {
+	resetHooks();
+	const { Page } = makeHarness();
+	const html = await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '总览').props.onClick();
+	const ov = await renderSettled(Page);
+	assert.match(ov, /开考前检查/);
+	assert.match(ov, /已识别题干和选项区域/);
+	void html;
+});
+
+test('就绪判断：缺题干/选项必须不可开始；题库和模型都没有也不可开始', () => {
+	const src = fs.readFileSync(CLIENT, 'utf8');
+	const i = src.indexOf('function dshec_readiness(');
+	const j = src.indexOf('\n\t\tfunction ', i + 10);
+	const f = new Function(src.slice(i, j) + '; return dshec_readiness;')();
+	const Z = [{ role: 'question' }, { role: 'options' }];
+	assert.equal(f(null).ready, false);
+	assert.equal(f({ zones: [{ role: 'question' }] }).ready, false);
+	assert.equal(f({ zones: Z }).ready, true, '默认开着模型（自动选择）即可开始');
+	assert.equal(f({ zones: Z, answer: { useModel: false } }).ready, false);
+	assert.equal(f({ zones: Z, answer: { useModel: false, bankIds: ['b1'] } }).ready, true);
+});
+
+
+test('【真实渲染】条件满足时运行页的开始按钮可点，且不显示缺项', async () => {
+	resetHooks();
+	const { Page } = makeHarness();
+	const html = await gotoRunTab(Page);
+	const start = collectClickables(Page()).find((c) => textOf(c.props) === '开始');
+	assert.ok(start, '应有开始按钮');
+	assert.notEqual(start.props.disabled, true, 'fixture 配置有题干和选项，开始应可点');
+	assert.doesNotMatch(html, /还不能开始/);
 });

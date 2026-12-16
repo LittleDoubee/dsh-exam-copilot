@@ -1024,6 +1024,7 @@ class Handler(BaseHTTPRequestHandler):
             "/v1/zone/preview": self._zone_preview,
             "/v1/window/focus": self._window_focus,
             "/v1/window/rect": self._window_rect,
+            "/v1/window/list": self._window_list,
             "/v1/layout/detect": self._layout_detect,
             "/v1/overlay/show": self._overlay_show,
             "/v1/overlay/update": self._overlay_update,
@@ -1465,6 +1466,48 @@ class Handler(BaseHTTPRequestHandler):
         if not rect:
             return self._send(200, {"ok": False, "error": "未找到窗口或窗口已最小化"})
         return self._send(200, {"ok": True, "rect": rect})
+
+    def _window_list(self, req):
+        """列出可见的顶层窗口标题，供向导点选目标窗口。只读，不激活任何窗口。
+
+        排除本进程及其父进程（DSH 宿主）的窗口、无标题窗口与最小化窗口。
+        """
+        try:
+            import ctypes
+            import ctypes.wintypes as wt
+        except Exception:
+            return self._send(503, {"ok": False, "error": "ctypes 不可用"})
+        u32 = ctypes.windll.user32
+        skip_pids = {os.getpid()}
+        try:
+            import psutil
+
+            for anc in psutil.Process(os.getpid()).parents()[:4]:
+                skip_pids.add(anc.pid)
+        except Exception:
+            pass
+        items = []
+        EnumProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
+
+        def cb(hwnd, _):
+            if not u32.IsWindowVisible(hwnd) or u32.IsIconic(hwnd):
+                return True
+            n = u32.GetWindowTextLengthW(hwnd)
+            if n == 0:
+                return True
+            pid = wt.DWORD()
+            u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value in skip_pids:
+                return True
+            buf = ctypes.create_unicode_buffer(n + 1)
+            u32.GetWindowTextW(hwnd, buf, n + 1)
+            title = buf.value.strip()
+            if title and "DeepSeek Harness" not in title and title not in ("Program Manager",):
+                items.append({"title": title, "pid": int(pid.value)})
+            return True
+
+        u32.EnumWindows(EnumProc(cb), 0)
+        return self._send(200, {"ok": True, "windows": items[:60]})
 
     # ── 运行期悬浮窗──────────────────────────
     def _overlay_get(self, create=False):
