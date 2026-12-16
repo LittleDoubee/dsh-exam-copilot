@@ -107,6 +107,17 @@ test('框选时没有答题浏览器：明确提示，且说明桌面软件暂�
 	assert.match(r.error.message, /桌面软件暂不支持/);
 });
 
+test('框选前连不上浏览器：由插件启动答题浏览器，并提示在新窗口打开题目页', async () => {
+	const { state, h, deps } = setup();
+	state.browser = false;
+	let ensured = 0;
+	deps.browserLauncher = { port: null, ensure: async () => { ensured++; return { ok: true, port: 9222 }; } };
+	const r = await h['tutor.sources.pick']({});
+	assert.equal(ensured, 1);
+	assert.equal(r.error.code, 'NO_BROWSER');
+	assert.match(r.error.message, /已打开答题浏览器/);
+});
+
 test('框选范围里没有控件：给出框整张答题卡的提示', async () => {
 	const { state, h } = setup();
 	state.found = false;
