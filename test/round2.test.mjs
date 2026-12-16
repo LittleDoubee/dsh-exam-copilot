@@ -212,7 +212,7 @@ test('渲染辅助函数里不能有 hook（否则切换 tab 会白屏）', () =
 	// dshec_Page 是**真正的组件**（由 react.createElement 渲染），里面的 hook 合法。
 	// 其余 dshec_xxx 都是被条件调用的纯渲染辅助函数，不能有 hook。
 	// dshec_ManualAddItem 通过 dshec_el(dshec_ManualAddItem, …) 挂载，是独立组件，hook 合法
-	const COMPONENTS = new Set(['dshec_Page', 'dshec_ManualAddItem', 'dshec_BankItems']);
+	const COMPONENTS = new Set(['dshec_Page', 'dshec_ManualAddItem', 'dshec_BankItems', 'dshec_Tutor']);
 	// 独立组件绝不能被当普通函数直接调用（那样 hook 会算进父组件，条件渲染时白屏）
 	for (const c of COMPONENTS) {
 		if (c === 'dshec_Page') continue;

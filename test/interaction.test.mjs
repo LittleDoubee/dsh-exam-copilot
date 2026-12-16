@@ -193,7 +193,7 @@ function makeHarness() { // dsh-skip-func-length: 测试桩需一次性搭好 wi
 	// 见下方 fetchImpl 处的说明：控制 banks.misses 返回的归属库
 	// missBankIds: 给默认 miss 分组挂上归属库（空=未知归属）
 	// missGroups:  整组替换 banks.misses 的返回（用于按题型逐项验证）
-	const harnessOverride = { missBankIds: [], missGroups: null };
+	const harnessOverride = { missBankIds: [], missGroups: null, run: 'idle' };
 	const STATUS = {
 		pluginVersion: '0.2.0',
 		dataDir: path.join(os.tmpdir(), 'dshec-test'),
@@ -225,7 +225,7 @@ function makeHarness() { // dsh-skip-func-length: 测试桩需一次性搭好 wi
 		else if (ep === 'profiles.create') value = { id: 'new-1', name: body.payload?.name ?? 'x' };
 		else if (ep === 'run.state')
 			value = {
-				run: 'idle',
+				run: harnessOverride.run,
 				active: false,
 				// 页面形态识别结果随运行状态下发；这里模拟"已识别的单页多题"
 				shape: { shape: '单页多题', signature: 'abc123', learned: true, text: '页面形态：单页多题 · 已学习' },
@@ -255,6 +255,13 @@ function makeHarness() { // dsh-skip-func-length: 测试桩需一次性搭好 wi
 		else if (ep === 'banks.fillMiss') value = { added: 1, total: 11, addId: 'add-test', removedRecords: [{ stem: '未命中题目一', count: 3 }] };
 		else if (ep === 'banks.undoAdd') value = { removed: 1, total: 10, restoredMisses: 1 };
 		else if (ep === 'banks.undoClearMisses') value = { restored: true };
+		else if (ep === 'tutor.banks.list') value = { banks: [{ id: 't1', name: '陪练库', count: 1 }] };
+		else if (ep === 'tutor.draw') value = { question: { index: 0, qtype: '单选题', stem: '陪练题一', options: [{ letter: 'A', text: '甲' }, { letter: 'B', text: '乙' }] }, total: 1 };
+		else if (ep === 'tutor.grade') value = { correct: false, judgedBy: 'bank' };
+		else if (ep === 'tutor.hint') value = { level: body.payload.level, text: '提示内容' + body.payload.level };
+		else if (ep === 'tutor.mistakes.list') value = { items: [] };
+		else if (ep === 'tutor.read') value = { channel: body.payload.channel, question: { qtype: '单选题', stem: '屏幕上的题', options: [{ letter: 'A', text: '甲' }] }, matched: { bankId: 't1', index: 3 } };
+		else if (ep === 'tutor.import') value = body.payload.dryRun ? { dryRun: true, total: 2, withExplanation: 1, preview: [{ stem: '导入题一', answer: 'A', explanation: '解析一' }], warnings: [] } : { dryRun: false, added: 2 };
 		else if (ep === 'banks.addItem') value = { added: 1, skipped: 0, conflicts: 0, total: 11, addId: 'add-manual' };
 		else if (ep === 'banks.items') value = { items: [{ index: 0, stem: '内容题一', answer: 'A' }, { index: 1, stem: '内容题二', answer: 'B' }], total: 2, offset: 0, limit: 20 };
 		else if (ep === 'banks.removeItem') value = { index: 1, item: { stem: '内容题二', answer: 'B' }, total: 1 };
@@ -1705,4 +1712,147 @@ test('【真实渲染】手动添加一题后点「撤销」→ 调 undoAdd（�
 	const u = calls.find((c) => c.endpoint === 'banks.undoAdd');
 	assert.ok(u, '应调用 banks.undoAdd');
 	assert.deepEqual([u.payload.bankId, u.payload.addId], ['b1', 'add-manual']);
+});
+
+
+test('【真实渲染】陪练：抽题→作答→判分→逐级提示→完整解析，全程不调用考试作答接口', async () => {
+	resetHooks();
+	const { Page, calls } = makeHarness();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '练习辅助').props.onClick();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '② 练习题库').props.onClick();
+	await renderSettled(Page);
+	const sel = collectInputs(Page()).find((p) => p['aria-label'] === '练习题库');
+	assert.ok(sel, '应有陪练题库下拉');
+	sel.onChange({ target: { value: 't1' } });
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '① 练习').props.onClick();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '抽一道题').props.onClick();
+	const html = await renderSettled(Page);
+	assert.match(html, /陪练题一/);
+	collectInputs(Page()).find((p) => p.placeholder === '你的答案（如 B）').onChange({ target: { value: 'A' } });
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '提交我的答案').props.onClick();
+	const graded = await renderSettled(Page);
+	const g = calls.find((c) => c.endpoint === 'tutor.grade');
+	assert.deepEqual([g.payload.bankId, g.payload.index, g.payload.answer], ['t1', 0, 'A']);
+	assert.match(graded, /还不对/);
+	for (const lv of [1, 2]) { collectClickables(Page()).find((c) => textOf(c.props) === '再给点提示').props.onClick(); await renderSettled(Page); }
+	collectClickables(Page()).find((c) => textOf(c.props) === '看完整解析').props.onClick();
+	const done = await renderSettled(Page);
+	assert.deepEqual(calls.filter((c) => c.endpoint === 'tutor.hint').map((c) => c.payload.level), [1, 2, 4]);
+	assert.match(done, /完整解析：提示内容4/);
+	assert.ok(!calls.some((c) => /^run\.(start|confirmSubmit)$/.test(c.endpoint)), '陪练不能触发作答或交卷');
+});
+
+
+test('【真实渲染】陪练题库：粘贴文本先预览，确认后才入库', async () => {
+	resetHooks();
+	const { Page, calls } = makeHarness();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '练习辅助').props.onClick();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '② 练习题库').props.onClick();
+	await renderSettled(Page);
+	collectInputs(Page()).find((p) => p['aria-label'] === '练习题库').onChange({ target: { value: 't1' } });
+	await renderSettled(Page);
+	const ta = collectInputs(Page()).find((p) => String(p.placeholder || '').startsWith('或粘贴题目文本'));
+	assert.ok(ta, '应有粘贴导入框');
+	const text = '1. 题\nA. 甲\n答案：A\n解析：x';
+	ta.onChange({ target: { value: text } });
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '预览').props.onClick();
+	const html = await renderSettled(Page);
+	const pre = calls.find((c) => c.endpoint === 'tutor.import');
+	assert.equal(pre.payload.dryRun, true, '先预览不入库');
+	assert.match(html, /识别出 2 题，其中 1 题带解析/);
+	collectClickables(Page()).find((c) => textOf(c.props) === '确认导入 2 题').props.onClick();
+	await renderSettled(Page);
+	const commit = calls.filter((c) => c.endpoint === 'tutor.import').slice(-1)[0];
+	assert.equal(commit.payload.dryRun, false);
+	assert.equal(commit.payload.text, text);
+	assert.doesNotMatch(render(Page()), /中小学生|成人学员/);
+});
+
+
+test('【真实渲染】模式切换：考试辅助与练习辅助的页签互不出现，右上角无配置下拉', async () => {
+	resetHooks();
+	const { Page } = makeHarness();
+	const exam = await renderSettled(Page);
+	const names = () => collectClickables(Page()).map((c) => textOf(c.props));
+	assert.ok(names().includes('④ 运行'));
+	assert.ok(!names().includes('① 练习'), '考试辅助下不能出现练习页签');
+	assert.doesNotMatch(exam, /选择考试配置 —/);
+	collectClickables(Page()).find((c) => textOf(c.props) === '练习辅助').props.onClick();
+	const prac = await renderSettled(Page);
+	assert.ok(names().includes('① 练习'));
+	assert.ok(!names().includes('④ 运行') && !names().includes('② 题库'), '练习辅助下不能出现考试页签');
+	assert.match(prac, /读当前题目/);
+	collectClickables(Page()).find((c) => textOf(c.props) === '考试辅助').props.onClick();
+	await renderSettled(Page);
+	assert.ok(names().includes('总览'));
+});
+
+
+test('【真实渲染】练习辅助三个页签各自只显示自己的内容，进入错题本自动加载', async () => {
+	resetHooks();
+	const { Page, calls } = makeHarness();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '练习辅助').props.onClick();
+	const prac = await renderSettled(Page);
+	assert.match(prac, /读当前题目/);
+	assert.doesNotMatch(prac, /导入题目/);
+	collectClickables(Page()).find((c) => textOf(c.props) === '② 练习题库').props.onClick();
+	const bank = await renderSettled(Page);
+	assert.match(bank, /练习题库/);
+	assert.doesNotMatch(bank, /读当前题目/);
+	const before = calls.filter((c) => c.endpoint === 'tutor.mistakes.list').length;
+	collectClickables(Page()).find((c) => textOf(c.props) === '③ 错题本').props.onClick();
+	const mk = await renderSettled(Page);
+	assert.match(mk, /错题本/);
+	assert.doesNotMatch(mk, /读当前题目|导入题目/);
+	assert.ok(calls.filter((c) => c.endpoint === 'tutor.mistakes.list').length > before, '进入错题本应自动加载');
+});
+
+
+test('【真实渲染】练习：读当前题目按配置的通道读，读到后按匹配的练习题库判分', async () => {
+	resetHooks();
+	const { Page, calls } = makeHarness();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '① 识别区域').props.onClick();
+	await renderSettled(Page);
+	collectSelects(Page()).find((p) => p.onChange).onChange({ target: { value: 'p1' } });
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '练习辅助').props.onClick();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '读当前题目').props.onClick();
+	const html = await renderSettled(Page);
+	const rq = calls.find((c) => c.endpoint === 'tutor.read');
+	assert.ok(rq, '应调用 tutor.read');
+	assert.deepEqual([rq.payload.profileId, rq.payload.channel], ['p1', 'desktop'], '桌面配置走桌面读题');
+	assert.match(html, /屏幕上的题/);
+	assert.match(html, /练习题库里有这道题/);
+	collectInputs(Page()).find((p) => p.placeholder === '你的答案（如 B）').onChange({ target: { value: 'A' } });
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '提交我的答案').props.onClick();
+	await renderSettled(Page);
+	const g = calls.find((c) => c.endpoint === 'tutor.grade');
+	assert.deepEqual([g.payload.bankId, g.payload.index], ['t1', 3], '匹配到的题按题库判分');
+	assert.ok(!calls.some((c) => /^run\.(start|confirmSubmit)$/.test(c.endpoint)), '练习不能触发作答');
+});
+
+test('【真实渲染】考试辅助运行中不能切到练习辅助', async () => {
+	resetHooks();
+	const harness = makeHarness();
+	harness.harnessOverride.run = 'running';
+	const { Page } = harness;
+	await renderSettled(Page);
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '练习辅助').props.onClick();
+	const html = await renderSettled(Page);
+	const names = collectClickables(Page()).map((c) => textOf(c.props));
+	assert.ok(!names.includes('① 练习'), '运行中不能切过去');
+	assert.match(html, /先停止运行/);
 });
