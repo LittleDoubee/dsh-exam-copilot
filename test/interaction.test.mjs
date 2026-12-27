@@ -146,6 +146,54 @@ function collectInputs(node, out = []) {
 	return out;
 }
 
+/** 收集渲染树里带 ref 回调的元素（拖入区靠 ref 绑原生监听器，测试要拿到它来喂假 node）。 */
+function collectRefs(node, out = []) {
+	if (node === null || node === undefined) return out;
+	if (Array.isArray(node)) {
+		for (const n of node) collectRefs(n, out);
+		return out;
+	}
+	if (typeof node !== 'object') return out;
+	const { type, props } = node;
+	if (typeof type === 'function') {
+		const prev = renderKey;
+		renderKey = type;
+		const slots = hookStore.get(type) ?? { values: [], cursor: 0 };
+		hookStore.set(type, slots);
+		slots.cursor = 0;
+		const out2 = type(props);
+		renderKey = prev;
+		return collectRefs(out2, out);
+	}
+	if (typeof props?.ref === 'function') out.push(props);
+	collectRefs(props?.children, out);
+	return out;
+}
+
+/** 假 DOM 节点：记录 addEventListener 注册的监听器，可按事件名派发。 */
+function fakeDropNode() {
+	const handlers = [];
+	return {
+		handlers,
+		addEventListener(name, fn, capture) { handlers.push({ name, fn, capture }); },
+		contains: () => false,
+		fire(name, ev) { for (const h of handlers.filter((x) => x.name === name)) h.fn(ev); },
+	};
+}
+
+/** 假拖放事件：记录三重拦截是否都被调用。 */
+function fakeDragEvent(files) {
+	const calls = { prevent: 0, stop: 0, stopImmediate: 0 };
+	return {
+		calls,
+		dataTransfer: { files, dropEffect: '' },
+		relatedTarget: null,
+		preventDefault() { calls.prevent++; },
+		stopPropagation() { calls.stop++; },
+		stopImmediatePropagation() { calls.stopImmediate++; },
+	};
+}
+
 /** 按钮文字（用于按文案点击）。 */
 function textOf(props) {
 	const c = props?.children;
@@ -193,7 +241,7 @@ function makeHarness() { // dsh-skip-func-length: 测试桩需一次性搭好 wi
 	// 见下方 fetchImpl 处的说明：控制 banks.misses 返回的归属库
 	// missBankIds: 给默认 miss 分组挂上归属库（空=未知归属）
 	// missGroups:  整组替换 banks.misses 的返回（用于按题型逐项验证）
-	const harnessOverride = { missBankIds: [], missGroups: null, run: 'idle' };
+	const harnessOverride = { missBankIds: [], missGroups: null, run: 'idle', desktopSaved: false };
 	const STATUS = {
 		pluginVersion: '0.2.0',
 		dataDir: path.join(os.tmpdir(), 'dshec-test'),
@@ -259,7 +307,20 @@ function makeHarness() { // dsh-skip-func-length: 测试桩需一次性搭好 wi
 		else if (ep === 'tutor.draw') value = { question: { index: 0, qtype: '单选题', stem: '陪练题一', options: [{ letter: 'A', text: '甲' }, { letter: 'B', text: '乙' }] }, total: 1 };
 		else if (ep === 'tutor.grade') value = { correct: false, judgedBy: 'bank' };
 		else if (ep === 'tutor.hint') value = { level: body.payload.level, text: '提示内容' + body.payload.level };
+		else if (ep === 'tutor.overlay.start') value = { active: true };
+		else if (ep === 'tutor.overlay.stop') value = { active: false };
 		else if (ep === 'tutor.mistakes.list') value = { items: [] };
+		else if (ep === 'tutor.sources.windows') value = { windows: [{ title: '考试软件 - Exam', w: 900, h: 700 }, { title: '记事本', w: 500, h: 400 }] };
+		else if (ep === 'tutor.sources.addWindow') {
+			const firstQ = { qtype: '单选题', stem: '屏幕上的题', options: [{ letter: 'A', text: '甲' }] };
+			value = { draftId: 'd1', draft: { kind: 'desktop', name: 'Exam', desktop: { windowTitle: 'Exam', whole: true } }, total: 1, skipped: 0, first: firstQ, via: 'ocr' };
+		}
+		else if (ep === 'tutor.sources.confirm') value = { id: 's1', kind: 'desktop' };
+		else if (ep === 'tutor.sources.list') value = { sources: harnessOverride.desktopSaved ? [{ id: 's1', kind: 'desktop' }] : [] };
+		else if (ep === 'tutor.read' && body.payload.imageBytes) {
+			const imgQ = { qtype: '单选题', stem: '图片里的题', options: [{ letter: 'A', text: '甲' }, { letter: 'B', text: '乙' }] };
+			value = { channel: 'image', layout: 'file', questions: [{ question: imgQ, matched: null }], cursor: 0, question: imgQ, matched: null, via: 'vision' };
+		}
 		else if (ep === 'tutor.read') value = { channel: body.payload.channel, question: { qtype: '单选题', stem: '屏幕上的题', options: [{ letter: 'A', text: '甲' }] }, matched: { bankId: 't1', index: 3 } };
 		else if (ep === 'tutor.import') value = body.payload.dryRun ? { dryRun: true, total: 2, withExplanation: 1, preview: [{ stem: '导入题一', answer: 'A', explanation: '解析一' }], warnings: [] } : { dryRun: false, added: 2 };
 		else if (ep === 'banks.addItem') value = { added: 1, skipped: 0, conflicts: 0, total: 11, addId: 'add-manual' };
@@ -319,6 +380,15 @@ function makeHarness() { // dsh-skip-func-length: 测试桩需一次性搭好 wi
 		clearInterval: () => {},
 		// 关键：DSH 的 Electron 里 prompt 是禁用的，这里如实模拟 —— 返回 null
 		prompt: () => null,
+		// 前端有的入口写成 new window.FileReader()（如练习页读文件 / 图片），与 globalThis.FileReader 分开挂
+		FileReader: class {
+			readAsDataURL() {
+				setImmediate(() => {
+					this.result = window.__fakeDataUrl || 'data:application/octet-stream;base64,eA==';
+					if (this.onload) this.onload();
+				});
+			}
+		},
 	};
 
 	const code = fs.readFileSync(CLIENT, 'utf8');
@@ -1715,21 +1785,31 @@ test('【真实渲染】手动添加一题后点「撤销」→ 调 undoAdd（�
 });
 
 
+/** 练习「读题来源」页：选择窗口 → 点列表里的窗口 → 确认草稿 → 自动读到题。调用前要已在「② 读题来源」页。 */
+async function pickWindowAndRead(Page) {
+	collectClickables(Page()).find((c) => textOf(c.props) === '选择窗口').props.onClick();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '考试软件 - Exam').props.onClick();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '就是这样读').props.onClick();
+	return renderSettled(Page);
+}
+
 test('【真实渲染】陪练：抽题→作答→判分→逐级提示→完整解析，全程不调用考试作答接口', async () => {
 	resetHooks();
 	const { Page, calls } = makeHarness();
 	await renderSettled(Page);
 	collectClickables(Page()).find((c) => textOf(c.props) === '练习辅助').props.onClick();
 	await renderSettled(Page);
-	collectClickables(Page()).find((c) => textOf(c.props) === '② 练习题库').props.onClick();
+	collectClickables(Page()).find((c) => textOf(c.props) === '③ 练习题库').props.onClick();
 	await renderSettled(Page);
 	const sel = collectInputs(Page()).find((p) => p['aria-label'] === '练习题库');
 	assert.ok(sel, '应有陪练题库下拉');
 	sel.onChange({ target: { value: 't1' } });
 	await renderSettled(Page);
-	collectClickables(Page()).find((c) => textOf(c.props) === '① 练习').props.onClick();
+	collectClickables(Page()).find((c) => textOf(c.props) === '① 做题').props.onClick();
 	await renderSettled(Page);
-	collectClickables(Page()).find((c) => textOf(c.props) === '抽一道题').props.onClick();
+	collectClickables(Page()).find((c) => textOf(c.props) === '从练习题库抽一道').props.onClick();
 	const html = await renderSettled(Page);
 	assert.match(html, /陪练题一/);
 	collectInputs(Page()).find((p) => p.placeholder === '你的答案（如 B）').onChange({ target: { value: 'A' } });
@@ -1747,6 +1827,36 @@ test('【真实渲染】陪练：抽题→作答→判分→逐级提示→完�
 	assert.ok(!calls.some((c) => /^run\.(start|confirmSubmit)$/.test(c.endpoint)), '陪练不能触发作答或交卷');
 });
 
+test('【真实渲染】开始练习：调 tutor.overlay.start 带上当前题目与来源，按钮变「停止练习」；停止后恢复可重新开始（P7 第③步）', async () => {
+	resetHooks();
+	const { Page, calls } = makeHarness();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '练习辅助').props.onClick();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '③ 练习题库').props.onClick();
+	await renderSettled(Page);
+	collectInputs(Page()).find((p) => p['aria-label'] === '练习题库').onChange({ target: { value: 't1' } });
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '① 做题').props.onClick();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '从练习题库抽一道').props.onClick();
+	await renderSettled(Page);
+	assert.ok(collectClickables(Page()).some((c) => textOf(c.props) === '开始练习'), '有题时应出现「开始练习」按钮');
+	collectClickables(Page()).find((c) => textOf(c.props) === '开始练习').props.onClick();
+	const started = await renderSettled(Page);
+	const startCall = calls.find((c) => c.endpoint === 'tutor.overlay.start');
+	assert.ok(startCall, '必须调用 tutor.overlay.start');
+	assert.equal(startCall.payload.bankId, 't1');
+	assert.equal(startCall.payload.question.stem, '陪练题一', '必须带上当前题目，不能只传 id');
+	assert.match(started, /停止练习/, '开始后按钮应变成「停止练习」');
+	assert.ok(!collectClickables(Page()).some((c) => textOf(c.props) === '开始练习'), '开始后不应再出现「开始练习」按钮（提示 toast 文案里含同样四个字不算）');
+	collectClickables(Page()).find((c) => textOf(c.props) === '停止练习').props.onClick();
+	const stopped = await renderSettled(Page);
+	assert.ok(calls.some((c) => c.endpoint === 'tutor.overlay.stop'), '必须调用 tutor.overlay.stop');
+	assert.ok(collectClickables(Page()).some((c) => textOf(c.props) === '开始练习'), '停止后按钮应恢复成「开始练习」，可以重新开始');
+});
+
+
 
 test('【真实渲染】陪练题库：粘贴文本先预览，确认后才入库', async () => {
 	resetHooks();
@@ -1754,7 +1864,7 @@ test('【真实渲染】陪练题库：粘贴文本先预览，确认后才入�
 	await renderSettled(Page);
 	collectClickables(Page()).find((c) => textOf(c.props) === '练习辅助').props.onClick();
 	await renderSettled(Page);
-	collectClickables(Page()).find((c) => textOf(c.props) === '② 练习题库').props.onClick();
+	collectClickables(Page()).find((c) => textOf(c.props) === '③ 练习题库').props.onClick();
 	await renderSettled(Page);
 	collectInputs(Page()).find((p) => p['aria-label'] === '练习题库').onChange({ target: { value: 't1' } });
 	await renderSettled(Page);
@@ -1783,13 +1893,13 @@ test('【真实渲染】模式切换：考试辅助与练习辅助的页签互�
 	const exam = await renderSettled(Page);
 	const names = () => collectClickables(Page()).map((c) => textOf(c.props));
 	assert.ok(names().includes('④ 运行'));
-	assert.ok(!names().includes('① 练习'), '考试辅助下不能出现练习页签');
+	assert.ok(!names().includes('① 做题'), '考试辅助下不能出现练习页签');
 	assert.doesNotMatch(exam, /选择考试配置 —/);
 	collectClickables(Page()).find((c) => textOf(c.props) === '练习辅助').props.onClick();
 	const prac = await renderSettled(Page);
-	assert.ok(names().includes('① 练习'));
+	assert.ok(names().includes('① 做题'));
 	assert.ok(!names().includes('④ 运行') && !names().includes('② 题库'), '练习辅助下不能出现考试页签');
-	assert.match(prac, /读当前题目/);
+	assert.match(prac, /开始做题/);
 	collectClickables(Page()).find((c) => textOf(c.props) === '考试辅助').props.onClick();
 	await renderSettled(Page);
 	assert.ok(names().includes('总览'));
@@ -1802,17 +1912,22 @@ test('【真实渲染】练习辅助三个页签各自只显示自己的内容�
 	await renderSettled(Page);
 	collectClickables(Page()).find((c) => textOf(c.props) === '练习辅助').props.onClick();
 	const prac = await renderSettled(Page);
-	assert.match(prac, /读当前题目/);
-	assert.doesNotMatch(prac, /导入题目/);
-	collectClickables(Page()).find((c) => textOf(c.props) === '② 练习题库').props.onClick();
+	assert.match(prac, /开始做题/, '① 做题页没有题时应显示引导');
+	assert.doesNotMatch(prac, /选择窗口|导入题目/, '做题页不放读题操作和导入');
+	collectClickables(Page()).find((c) => textOf(c.props) === '② 读题来源').props.onClick();
+	const src = await renderSettled(Page);
+	for (const t of ['网页', '桌面窗口', '文件或图片', '粘贴文字', '练习题库抽题']) assert.match(src, new RegExp(t), '读题来源页应有「' + t + '」卡片');
+	assert.match(src, /选择窗口/);
+	assert.doesNotMatch(src, /导入题目|开始做题/, '来源页不放导入与做题引导');
+	collectClickables(Page()).find((c) => textOf(c.props) === '③ 练习题库').props.onClick();
 	const bank = await renderSettled(Page);
 	assert.match(bank, /练习题库/);
-	assert.doesNotMatch(bank, /读当前题目/);
+	assert.doesNotMatch(bank, /选择窗口|开始做题/);
 	const before = calls.filter((c) => c.endpoint === 'tutor.mistakes.list').length;
-	collectClickables(Page()).find((c) => textOf(c.props) === '③ 错题本').props.onClick();
+	collectClickables(Page()).find((c) => textOf(c.props) === '④ 错题本').props.onClick();
 	const mk = await renderSettled(Page);
 	assert.match(mk, /错题本/);
-	assert.doesNotMatch(mk, /读当前题目|导入题目/);
+	assert.doesNotMatch(mk, /选择窗口|导入题目|开始做题/);
 	assert.ok(calls.filter((c) => c.endpoint === 'tutor.mistakes.list').length > before, '进入错题本应自动加载');
 });
 
@@ -1827,8 +1942,9 @@ test('【真实渲染】练习：读当前题目按配置的通道读，读到�
 	await renderSettled(Page);
 	collectClickables(Page()).find((c) => textOf(c.props) === '练习辅助').props.onClick();
 	await renderSettled(Page);
-	collectClickables(Page()).find((c) => textOf(c.props) === '读当前题目').props.onClick();
-	const html = await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '② 读题来源').props.onClick();
+	await renderSettled(Page);
+	const html = await pickWindowAndRead(Page);
 	const rq = calls.find((c) => c.endpoint === 'tutor.read');
 	assert.ok(rq, '应调用 tutor.read');
 	assert.deepEqual([rq.payload.profileId, rq.payload.channel], ['p1', 'desktop'], '桌面配置走桌面读题');
@@ -1843,6 +1959,94 @@ test('【真实渲染】练习：读当前题目按配置的通道读，读到�
 	assert.ok(!calls.some((c) => /^run\.(start|confirmSubmit)$/.test(c.endpoint)), '练习不能触发作答');
 });
 
+test('【真实渲染】图片读题的题答完后不会再去连网页 / 桌面来源：不出现「读下一题」，也不再调 tutor.read', async () => {
+	resetHooks();
+	const { Page, calls } = makeHarness();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '练习辅助').props.onClick();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '② 读题来源').props.onClick();
+	await renderSettled(Page);
+	// 模拟「从图片读题」：选图片文件 → 前端读成 base64 后调 tutor.read（带 imageBytes）
+	const fileInput = collectInputs(Page()).find((p) => p.type === 'file' && /image/.test(String(p.accept)));
+	assert.ok(fileInput, '应有图片选择框');
+	fileInput.onChange({ target: { files: [{ name: 'a.png', type: 'image/png' }], value: '' } });
+	await new Promise((r) => setImmediate(r));
+	const html = await renderSettled(Page);
+	const rq = calls.filter((c) => c.endpoint === 'tutor.read');
+	assert.equal(rq.length, 1);
+	assert.ok(rq[0].payload.imageBytes, '图片读题应带 imageBytes');
+	assert.match(html, /图片里的题/);
+	const names = collectClickables(Page()).map((c) => textOf(c.props));
+	assert.ok(!names.includes('读下一题'), '图片读题的题不能出现「读下一题」（它会回退去读网页 / 桌面来源）');
+	assert.match(html, /这道题做完了/);
+	assert.equal(calls.filter((c) => c.endpoint === 'tutor.read').length, 1, '没有额外的 tutor.read');
+});
+
+test('【真实渲染】读题区拖入：图片走 imageBytes、文档走 fileBytes，三重拦截生效，不认识的类型只提示不调接口', async () => {
+	resetHooks();
+	const { Page, calls } = makeHarness();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '练习辅助').props.onClick();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '② 读题来源').props.onClick();
+	await renderSettled(Page);
+	const zone = collectRefs(Page()).find((p) => typeof p.ref === 'function');
+	assert.ok(zone, '读题区应有带 ref 的拖入区');
+	const node = fakeDropNode();
+	zone.ref(node);
+	zone.ref(node); // 重复调用只绑一次（React 的 ref 回调可能重复触发）
+	for (const ev of ['dragover', 'dragenter', 'dragleave', 'drop']) {
+		const hs = node.handlers.filter((h) => h.name === ev);
+		assert.equal(hs.length, 1, ev + ' 只应绑定一次');
+		assert.equal(hs[0].capture, true, ev + ' 必须在捕获阶段注册（拦宿主蒙版）');
+	}
+
+	// 图片 → imageBytes
+	const e1 = fakeDragEvent([{ name: 'a.png', type: 'image/png' }]);
+	node.fire('drop', e1);
+	assert.deepEqual([e1.calls.prevent, e1.calls.stop, e1.calls.stopImmediate].map((n) => n > 0), [true, true, true], '三重拦截都要调用');
+	await new Promise((r) => setImmediate(r));
+	await renderSettled(Page);
+	let rq = calls.filter((c) => c.endpoint === 'tutor.read');
+	assert.equal(rq.length, 1);
+	assert.ok(rq[0].payload.imageBytes && !rq[0].payload.fileBytes, '图片应走 imageBytes');
+
+	// 文档 → fileBytes
+	node.fire('drop', fakeDragEvent([{ name: 'q.docx', type: '' }]));
+	await new Promise((r) => setImmediate(r));
+	await renderSettled(Page);
+	rq = calls.filter((c) => c.endpoint === 'tutor.read');
+	assert.equal(rq.length, 2);
+	assert.ok(rq[1].payload.fileBytes && !rq[1].payload.imageBytes, '文档应走 fileBytes');
+	assert.equal(rq[1].payload.fileName, 'q.docx');
+
+	// 不认识的类型 → 不调接口
+	const e3 = fakeDragEvent([{ name: 'x.exe', type: 'application/octet-stream' }]);
+	node.fire('drop', e3);
+	await new Promise((r) => setImmediate(r));
+	await renderSettled(Page);
+	assert.equal(calls.filter((c) => c.endpoint === 'tutor.read').length, 2, '不支持的类型不能触发读题');
+	assert.ok(e3.calls.prevent > 0, '不支持的类型也要拦截，否则浏览器会直接打开文件');
+});
+
+test('【真实渲染】读到题自动跳去「① 做题」，并显示题目来源；「换来源」回到「② 读题来源」', async () => {
+	resetHooks();
+	const { Page } = makeHarness();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '练习辅助').props.onClick();
+	await renderSettled(Page);
+	collectClickables(Page()).find((c) => textOf(c.props) === '② 读题来源').props.onClick();
+	await renderSettled(Page);
+	const html = await pickWindowAndRead(Page);
+	assert.match(html, /屏幕上的题/, '读到题后应显示题目');
+	assert.match(html, /题目来源：桌面窗口/, '做题页顶部应写明题目来源');
+	assert.doesNotMatch(html, /选择窗口/, '读到题后应已离开来源页');
+	collectClickables(Page()).find((c) => textOf(c.props) === '换来源').props.onClick();
+	const back = await renderSettled(Page);
+	assert.match(back, /选择窗口/, '点「换来源」应回到来源页');
+});
+
 test('【真实渲染】考试辅助运行中不能切到练习辅助', async () => {
 	resetHooks();
 	const harness = makeHarness();
@@ -1853,6 +2057,6 @@ test('【真实渲染】考试辅助运行中不能切到练习辅助', async ()
 	collectClickables(Page()).find((c) => textOf(c.props) === '练习辅助').props.onClick();
 	const html = await renderSettled(Page);
 	const names = collectClickables(Page()).map((c) => textOf(c.props));
-	assert.ok(!names.includes('① 练习'), '运行中不能切过去');
+	assert.ok(!names.includes('① 做题'), '运行中不能切过去');
 	assert.match(html, /先停止运行/);
 });

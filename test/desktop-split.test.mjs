@@ -87,3 +87,24 @@ test('乱序输入按阅读顺序处理', () => {
 	assert.equal(q.length, 1);
 	assert.equal(q[0].options.length, 2);
 });
+
+test('窗口外壳词（菜单栏/工具栏）判为噪声，不混入题干或选项（P6 变异目标）', () => {
+	assert.equal(classifyLine('文件').kind, 'noise');
+	assert.equal(classifyLine('编辑').kind, 'noise');
+	assert.equal(classifyLine('视图').kind, 'noise');
+	assert.equal(classifyLine('最小化').kind, 'noise');
+	// 普通题干/选项文字不会被误伤（即便含有形近但非整行相同的词）
+	assert.equal(classifyLine('文件管理系统的作用是什么？').kind, 'text', '整行不等于外壳词时不应误判');
+});
+
+test('整窗读取混入菜单栏/标题栏文字时，仍能正确切出题（P6 变异目标）', () => {
+	reset();
+	const q = splitDesktopRows([
+		row('文件'), row('编辑'), row('视图'), row('工具'),
+		row('1. 第一题题干'), row('A. 甲'), row('B. 乙'), row('C. 丙'),
+		row('最小化'), row('还原'),
+	]);
+	assert.equal(q.length, 1, '菜单栏/窗口按钮文字不应被切成独立的题或混入题干');
+	assert.equal(q[0].stem, '第一题题干');
+	assert.deepEqual(q[0].options.map((o) => o.letter), ['A', 'B', 'C']);
+});

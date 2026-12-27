@@ -40,14 +40,19 @@ function fakeCdp(state) {
 }
 
 function setup() {
-	const state = { browser: true, found: true, raw: page(), node: { tag: 'div', id: 'paper', classes: ['question-card'] }, exprs: [] };
+	const state = { browser: true, found: true, raw: page(), node: { tag: 'div', id: 'paper', classes: ['question-card'] }, exprs: [], ocrRows: [] };
 	const deps = {
 		ok, fail,
 		tutorSources: new TutorSourceStore(''),
 		tutorBankStore: { list: () => [], loadItems: () => [], getMeta: () => null },
 		tutorMistakes: { add() {}, list: () => [], remove: () => false },
 		tutorCdp: fakeCdp(state),
-		engineClient: async () => ({ pickZones: async () => ({ ok: true, box: { x: 60, y: 160, w: 580, h: 480 } }) }),
+		engineClient: async () => ({
+			pickZones: async () => ({ ok: true, box: { x: 60, y: 160, w: 580, h: 480 } }),
+			// OCR 兜底：默认空（结构化失败场景下 state.ocrRows 由各测试自行设置来模拟"OCR 读到了/没读到"）
+			ocr: async ({ region }) => { state.ocrRegions = state.ocrRegions || []; state.ocrRegions.push(region); return { ok: true, rows: state.ocrRows }; },
+			shotDataUrl: async () => ({ dataUrl: '' }), // 没有真实截图：视觉兜底也走不通，模拟"没配视觉模型/截不到图"
+		}),
 	};
 	const h = { ...createTutorHandlers(deps), ...createTutorSourceHandlers(deps) };
 	return { state, deps, h };
@@ -209,12 +214,80 @@ test('框选前连不上浏览器：由插件启动答题浏览器，并提示�
 	assert.match(r.error.message, /已打开答题浏览器/);
 });
 
-test('框选范围里没有控件：给出框整张答题卡的提示', async () => {
+test('框选范围里没有控件：结构化与 OCR 都读不到时，提示两者都试过了', async () => {
 	const { state, h } = setup();
 	state.found = false;
+	// state.ocrRows 默认 []：OCR 兜底也读不到，符合"页面真的没有任何可读内容"的场景
 	const r = await h['tutor.sources.pick']({});
 	assert.equal(r.error.code, 'CONTAINER_LOST');
-	assert.match(r.error.message, /整张答题卡/);
+	assert.match(r.error.message, /OCR/);
+});
+
+test('框选范围里没有选择题控件（纯 div + 点击的自定义选项）：自动退 OCR 读出题，存成 web-ocr 来源', async () => {
+	const { state, h, deps } = setup();
+	state.found = false; // 页面全程零 radio/checkbox：locateContainer 无论框哪里都 found:false
+	let y = 0;
+	const row = (text) => { const r = { text, x: 40, y, w: 300, h: 20 }; y += 28; return r; };
+	state.ocrRows = [row('1. OCR 读到的题'), row('A. 甲'), row('B. 乙')];
+	const p = await h['tutor.sources.pick']({});
+	assert.equal(p.ok, true, JSON.stringify(p));
+	assert.equal(p.value.draft.kind, 'web-ocr');
+	assert.equal(p.value.via, 'ocr');
+	assert.match(p.value.first.stem, /OCR 读到的题/);
+	const c = await h['tutor.sources.confirm']({ draftId: p.value.draftId });
+	assert.equal(c.ok, true);
+	assert.equal(deps.tutorSources.get(c.value.id).kind, 'web-ocr');
+});
+
+test('web-ocr 来源重读：换算当前屏幕坐标后仍走 OCR，不碰结构化解析', async () => {
+	const { state, h, deps } = setup();
+	state.found = false;
+	let y = 0;
+	const row = (text) => { const r = { text, x: 40, y, w: 300, h: 20 }; y += 28; return r; };
+	state.ocrRows = [row('1. 第一题'), row('A. 甲'), row('B. 乙')];
+	const p = await h['tutor.sources.pick']({});
+	const c = await h['tutor.sources.confirm']({ draftId: p.value.draftId });
+	assert.equal(c.ok, true);
+	state.exprs.length = 0;
+	state.ocrRows = [row('1. 重读后的题'), row('A. 丙'), row('B. 丁')];
+	const r = await h['tutor.read']({});
+	assert.equal(r.ok, true, JSON.stringify(r));
+	assert.equal(r.value.via, 'ocr');
+	assert.match(r.value.question.stem, /重读后的题/);
+	assert.equal(deps.tutorSources.get(c.value.id).hits, 1);
+	// web-ocr 来源不需要结构化解析的结果——即便 locateContainer 被白跑了一次（自动按 URL
+	// 命中来源时，kind 要等 collectPage 跑完才知道），也必须返回 OCR 的题，不能被那次
+	// 必然落空的结构化尝试带偏。
+});
+
+test('已保存的 web 来源：容器还在但结构化读到 0 题（页面改成纯 div 选项），自动退 OCR', async () => {
+	const { state, deps, h } = setup();
+	const p = await h['tutor.sources.pick']({});
+	const c = await h['tutor.sources.confirm']({ draftId: p.value.draftId });
+	assert.equal(c.ok, true);
+	// 容器还在（locateContainer 仍 found:true、fingerprint 仍对得上），
+	// 但页面把选项换成了纯 div + 点击，结构化解析读到 0 题
+	state.raw = { ...page(), controlGroups: [], textGroups: [] };
+	let y = 0;
+	const row = (text) => { const r = { text, x: 40, y, w: 300, h: 20 }; y += 28; return r; };
+	state.ocrRows = [row('1. OCR 兜底读到的题'), row('A. 甲'), row('B. 乙')];
+	const r = await h['tutor.read']({});
+	assert.equal(r.ok, true, JSON.stringify(r));
+	assert.equal(r.value.via, 'ocr');
+	assert.match(r.value.question.stem, /OCR 兜底读到的题/);
+});
+
+test('已保存的 web 来源：结构化 0 题且 OCR 也没读到，报 TEMPLATE_STALE 并说明两者都试过', async () => {
+	const { state, h } = setup();
+	const p = await h['tutor.sources.pick']({});
+	const c = await h['tutor.sources.confirm']({ draftId: p.value.draftId });
+	assert.equal(c.ok, true);
+	state.raw = { ...page(), controlGroups: [], textGroups: [] };
+	// state.ocrRows 默认 []
+	const r = await h['tutor.read']({});
+	assert.equal(r.ok, false);
+	assert.equal(r.error.code, 'TEMPLATE_STALE');
+	assert.match(r.error.message, /OCR/);
 });
 
 test('真实访问层用插件浏览器的端口（cdpCandidates），而非默认候选', async () => {
