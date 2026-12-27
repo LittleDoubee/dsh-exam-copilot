@@ -94,6 +94,12 @@ except Exception as e:  # pragma: no cover
     overlay_mod = None
     print(f"[engine] overlay 不可用: {e}", file=sys.stderr)
 
+try:
+    import tutor_overlay as tutor_overlay_mod
+except Exception as e:  # pragma: no cover
+    tutor_overlay_mod = None
+    print(f"[engine] tutor_overlay 不可用: {e}", file=sys.stderr)
+
 # 全局状态：动作闸门。paused 为真时拒绝一切 act。
 STATE = {
     "startedAt": time.time(),
@@ -103,6 +109,10 @@ STATE = {
     "stopFile": None,
     # 运行期置顶悬浮窗（overlay.Overlay）。None = 未启动。
     "overlay": None,
+    # 练习辅助交互悬浮窗（tutor_overlay.TutorOverlay）。与上面的 overlay 互斥，
+    # 不共用同一个槽位——两者生命周期、渲染内容完全不同，共用槽位会让"考试辅助
+    # 正在运行时练习辅助也去抢同一个 STATE 键"这种本不该发生的情况变得可能。
+    "tutorOverlay": None,
     # 被最小化的宿主窗口句柄。run 期间一直保持最小化，
     # 不能在每帧截图后恢复 —— 否则中间那一下就可能截到 DSH。
     "hostMinimized": [],
@@ -1031,6 +1041,10 @@ class Handler(BaseHTTPRequestHandler):
             "/v1/overlay/hide": self._overlay_hide,
             "/v1/overlay/actions": self._overlay_actions,
             "/v1/overlay/debug": self._overlay_debug,
+            "/v1/tutor-overlay/show": self._tutor_overlay_show,
+            "/v1/tutor-overlay/update": self._tutor_overlay_update,
+            "/v1/tutor-overlay/hide": self._tutor_overlay_hide,
+            "/v1/tutor-overlay/actions": self._tutor_overlay_actions,
             "/v1/host/minimize": self._host_minimize,
             "/v1/host/restore": self._host_restore,
             "/v1/read-timer": self._read_timer,
@@ -1468,9 +1482,26 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {"ok": True, "rect": rect})
 
     def _window_list(self, req):
-        """列出可见的顶层窗口标题，供向导点选目标窗口。只读，不激活任何窗口。
+        """列出任务栏上显示的窗口标题，供向导点选目标窗口。只读，不激活任何窗口。
 
-        排除本进程及其父进程（DSH 宿主）的窗口、无标题窗口与最小化窗口。
+        排除本进程及其父进程（DSH 宿主）的窗口、无标题窗口与最小化窗口；
+        另按 Windows 任务栏的标准判据过滤掉"虽是顶层窗口但不在任务栏显示"的那些——
+        悬浮球、各类 overlay/通知/工具条窗口、同一程序派生的多个工具子窗口等，
+        真机反馈这些会混进列表，而用户只需要任务栏里能看到的那些程序。
+        判据（标准 Alt-Tab / 任务栏窗口算法）：
+          ① 有 WS_EX_APPWINDOW → 强制算任务栏窗口（忽略下面两条）；
+          ② 否则：有 GW_OWNER（被别的窗口拥有）→ 不是任务栏窗口；
+          ③ 否则：有 WS_EX_TOOLWINDOW（工具窗口，如悬浮球/浮动面板）→ 不是任务栏窗口；
+          ④ DWM "cloaked"（另一虚拟桌面上的 UWP 窗口，已挂起但仍存在）→ 不是任务栏窗口。
+
+        已知局限（见 SESSION_HANDOFF.md §三 P6-g）：上面四条判据用的是 Windows 公开
+        窗口样式位，但某些悬浮球类软件（真机实测：迅雷悬浮球）会调用
+        `ITaskbarList::DeleteTab` 之类的 Shell 级 API 把自己从任务栏摘掉——
+        这个摘除**不反映在任何窗口样式位上**，没有公开 API 能从外部查到。
+        真机抓取确认迅雷悬浮球窗口 `ex_appwindow/ex_toolwindow/has_owner/cloaked`
+        全部为 False，四条判据原理上查不出它已经不在任务栏。
+        只能退回 `_KNOWN_FLOATING_TOOLS` 这张按标题排除的小名单兜底；
+        不是通用判据，遇到新的同类软件需要往表里添一条。
         """
         try:
             import ctypes
@@ -1489,8 +1520,43 @@ class Handler(BaseHTTPRequestHandler):
         items = []
         EnumProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
 
+        GW_OWNER = 4
+        GWL_EXSTYLE = -20
+        WS_EX_TOOLWINDOW = 0x00000080
+        WS_EX_APPWINDOW = 0x00040000
+        DWMWA_CLOAKED = 14
+
+        # 已知会把自己摘出任务栏、但窗口样式位查不出来的软件（按标题精确匹配）。
+        # 每条都应有真机实测依据，不要凭猜测加——见上方文档字符串「已知局限」。
+        _KNOWN_FLOATING_TOOLS = {"悬浮球"}
+
+        def is_taskbar_window(hwnd):
+            """标准任务栏窗口判据，见 _window_list 文档字符串。失败时宁可放行（不误伤）。"""
+            try:
+                ex = u32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            except Exception:
+                ex = 0
+            if not (ex & WS_EX_APPWINDOW):
+                try:
+                    if u32.GetWindow(hwnd, GW_OWNER):
+                        return False
+                except Exception:
+                    pass
+                if ex & WS_EX_TOOLWINDOW:
+                    return False
+            try:
+                cloaked = wt.DWORD(0)
+                ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked))
+                if cloaked.value:
+                    return False
+            except Exception:
+                pass  # dwmapi 不可用 / 调用失败：不作为排除依据
+            return True
+
         def cb(hwnd, _):
             if not u32.IsWindowVisible(hwnd) or u32.IsIconic(hwnd):
+                return True
+            if not is_taskbar_window(hwnd):
                 return True
             n = u32.GetWindowTextLengthW(hwnd)
             if n == 0:
@@ -1502,6 +1568,8 @@ class Handler(BaseHTTPRequestHandler):
             buf = ctypes.create_unicode_buffer(n + 1)
             u32.GetWindowTextW(hwnd, buf, n + 1)
             title = buf.value.strip()
+            if title in _KNOWN_FLOATING_TOOLS:
+                return True
             if title and "DeepSeek Harness" not in title and title not in ("Program Manager",):
                 items.append({"title": title, "pid": int(pid.value)})
             return True
@@ -1572,6 +1640,49 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": False, "error": "悬浮窗未创建"})
         path = req.get("savePath") or os.path.join(HERE, "_overlay.png")
         return self._send(200, ov.debug_dump(path))
+
+    # ── 练习辅助交互悬浮窗（与上面的 overlay/* 完全并列，互不复用，见 tutor_overlay.py 文件头）──
+    def _tutor_overlay_get(self, create=False):
+        if tutor_overlay_mod is None:
+            return None, "tutor_overlay 模块不可用（缺少 tkinter/Pillow）"
+        ov = STATE.get("tutorOverlay")
+        if ov is None and create:
+            ov = tutor_overlay_mod.TutorOverlay(log=log)
+            STATE["tutorOverlay"] = ov
+            if not ov.start():
+                err = ov.error() or "练习悬浮窗启动失败"
+                STATE["tutorOverlay"] = None
+                return None, err
+        return ov, None
+
+    def _tutor_overlay_show(self, req):
+        ov, err = self._tutor_overlay_get(create=True)
+        if ov is None:
+            return self._send(503, {"ok": False, "error": err})
+        ov.show(req.get("state") or {})
+        return self._send(200, {"ok": True, "visible": bool(ov.is_visible())})
+
+    def _tutor_overlay_update(self, req):
+        ov, err = self._tutor_overlay_get(create=False)
+        if ov is None:
+            return self._send(200, {"ok": False, "error": err or "练习悬浮窗未启动"})
+        ov.update(req.get("state") or {})
+        return self._send(200, {"ok": True})
+
+    def _tutor_overlay_hide(self, req):
+        ov = STATE.get("tutorOverlay")
+        if ov is not None:
+            ov.hide()
+            time.sleep(0.1)
+        return self._send(200, {"ok": True})
+
+    def _tutor_overlay_actions(self, req):
+        """宿主轮询用户点了练习悬浮窗上的哪个按钮 / 选项。与 /v1/overlay/actions 同一套
+        轮询机制，只是取的是 tutorOverlay 这个槽位。"""
+        ov = STATE.get("tutorOverlay")
+        if ov is None:
+            return self._send(200, {"ok": True, "actions": []})
+        return self._send(200, {"ok": True, "actions": ov.take_actions()})
 
     def _host_minimize(self, req):
         """运行开始：最小化宿主并保持。返回句柄，等 stop 时恢复。"""

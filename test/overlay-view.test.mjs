@@ -8,6 +8,7 @@ import test from 'node:test';
 
 import {
 	buildOverlayState,
+	buildTutorOverlayState,
 	formatClock,
 	timerLevel,
 	answerSourceLabel,
@@ -205,3 +206,59 @@ test('方案C：历史里的待确认题带 needsReview 与原因，区别于已
 	assert.match(st.history[1].reason, /题干序号19与位置20不符/, '必须带上原因供用户判断');
 	assert.equal(st.history[1].answer, null, '待确认题没有答案');
 });
+
+/* ── 练习悬浮窗：安全边界与字段（P7 第②步） ───────────────────── */
+
+test('buildTutorOverlayState：必须显示题干与选项——与 buildOverlayState 的安全边界刻意相反', () => {
+	const st = buildTutorOverlayState(
+		{ qtype: '单选题', stem: '下列哪项正确？', options: [{ letter: 'A', text: '甲' }, { letter: 'B', text: '乙' }] },
+		{ source: '网页', prog: [3, 10] }
+	);
+	assert.equal(st.run, 'active');
+	assert.equal(st.stem, '下列哪项正确？', '练习场景必须显示题干——这是悬浮窗存在的意义');
+	assert.deepEqual(st.options.map((o) => o.letter), ['A', 'B']);
+	assert.equal(st.source, '网页');
+	assert.deepEqual(st.prog, [3, 10]);
+});
+
+test('buildTutorOverlayState：没有题目时 run=idle，题干给占位文案而不是空字符串误导', () => {
+	const st = buildTutorOverlayState(null, {});
+	assert.equal(st.run, 'idle');
+	assert.equal(st.stem, '');
+	assert.deepEqual(st.options, []);
+});
+
+test('buildTutorOverlayState：done=true 时 run=done，供悬浮窗渲染收尾态', () => {
+	const st = buildTutorOverlayState({ stem: '题' }, { done: true });
+	assert.equal(st.run, 'done');
+	assert.equal(st.done, true);
+});
+
+test('buildTutorOverlayState：判分结果透传 correct / correctAnswer；未判分时为 null', () => {
+	const graded = buildTutorOverlayState({ stem: '题' }, { selected: 'B', graded: { correct: false, expected: 'A' } });
+	assert.equal(graded.selected, 'B');
+	assert.deepEqual(graded.graded, { correct: false, correctAnswer: 'A', note: '' });
+	const ungraded = buildTutorOverlayState({ stem: '题' }, {});
+	assert.equal(ungraded.graded, null);
+});
+
+test('buildTutorOverlayState：判分来源为 model 时带上免责说明，来源为 bank 或未知时不带', () => {
+	const modelGraded = buildTutorOverlayState({ stem: '题' }, { graded: { correct: true, source: 'model' } });
+	assert.match(modelGraded.graded.note, /模型判断/, '模型判分必须明确标注"仅供参考"，不能让用户以为和题库一样可靠');
+	const bankGraded = buildTutorOverlayState({ stem: '题' }, { graded: { correct: true, source: 'bank' } });
+	assert.equal(bankGraded.graded.note, '', '题库标准答案判分不需要免责说明');
+});
+
+test('buildTutorOverlayState：提示/解析来自模型时追加免责说明，来自题库时保持原文', () => {
+	const modelHint = buildTutorOverlayState({ stem: '题' }, { hintText: '想想关键词', hintFrom: 'model' });
+	assert.match(modelHint.hintText, /想想关键词[\s\S]*模型判断/, '模型提示要带免责说明');
+	const bankExplain = buildTutorOverlayState({ stem: '题' }, { explanation: '正确答案是 A', explainFrom: 'bank' });
+	assert.equal(bankExplain.explanation, '正确答案是 A', '题库解析不应被追加免责说明，那是准确的标准答案');
+});
+
+test('buildTutorOverlayState：hintText 与 explanation 可以同时存在（分级提示 + 后续看完整解析）', () => {
+	const st = buildTutorOverlayState({ stem: '题' }, { hintText: '先想想关键词', explanation: '正确答案是 A，因为……' });
+	assert.equal(st.hintText, '先想想关键词');
+	assert.equal(st.explanation, '正确答案是 A，因为……');
+});
+

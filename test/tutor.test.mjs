@@ -149,6 +149,7 @@ test('tutor.read：桌面按区域换算后 OCR，网页走结构化读题，读
 		const r = await h['tutor.read']({ channel: 'desktop', profileId: 'p1' });
 		assert.equal(r.ok, true);
 		assert.deepEqual(ocrCalls[0].region, [10, 20, 300, 160], '读题范围是题干与选项区的并集');
+		assert.equal(ocrCalls[0].hideWindows, true, 'DSH 面板可能盖在目标窗口上，截图前必须先压下自己（P6 变异目标）');
 		assert.equal(r.value.matched.bankId, bank.id);
 		assert.equal((await h['tutor.read']({ channel: 'desktop', profileId: 'nope' })).error.code, 'NO_PROFILE');
 		deps.dispatch = async (ep, b) => (ep === 'wizard.tryRead' && b.channel === 'web' ? { ok: true, value: { question: { qtype: '单选题', stem: '网页上的新题', opts: [] } } } : { ok: false });
