@@ -83,8 +83,7 @@ python test/test_layout.py      # 版面识别单元测试
 python -m pytest test/test_tutor_overlay.py -q   # 练习悬浮窗视图/点击闸门纯逻辑
 ```
 
+
 ## 说明
 
 本项目用于练习与学习场景。请遵守所在考试或平台的规则，因使用本工具产生的后果由使用者自行承担。
-
-仓库内测试数据、注释示例与纠错词典一律使用合成占位文本，不含任何真实试题内容；真实页面快照不入库（见 `.gitignore` 的 `test/fixtures/`）。
