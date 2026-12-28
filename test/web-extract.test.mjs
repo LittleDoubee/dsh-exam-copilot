@@ -1,14 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { assessCandidateSanity, buildQuestion, buildQuestions, collectPage, estimateQuestionPitch, filterNonQuestionGroups, normalizeQType, parseProgress, parseStemOrdinal, RE_OPTION_HEAD, textGroupWindow } from '../lib/core/web-extract.js';
 
-const fx = (n) => readFileSync(fileURLToPath(new URL(`./fixtures/${n}`, import.meta.url)), 'utf8');
 const R = (x, y) => ({ x, y, w: 100, h: 20 });
 
-// collectPage() 在众合页面上的输出形态（字段与真实页面一致，坐标为示意）
-function zhongheRaw({ type, name, stem, opts, section }) {
+// collectPage() 在答题页面上的输出形态（字段与真实页面一致，坐标为示意；题干与选项为合成占位）
+function pageRaw({ type, name, stem, opts, section }) {
 	return {
 		dpr: 1,
 		navMax: 10,
@@ -27,40 +24,38 @@ function zhongheRaw({ type, name, stem, opts, section }) {
 			{ text: '多项选择题', y: 520 },
 			{ text: section, y: 430 },
 		],
-		progressTexts: [/第\s*\d+\s*题/.exec(fx(type === 'radio' ? 'zhonghe-q1.html' : 'zhonghe-q6.html'))[0]],
+		progressTexts: ['第 1 题'],
 	};
 }
 
-const pOpts = (html) => [...html.matchAll(/<p>([A-D]\.[^<]+)<\/p>/g)].map((m) => m[1]);
-const stemOf = (html) => /e1NVmFEclPKzadevSDfY8A==">([^<]+)</.exec(html)[1];
+const SAMPLE_STEM = '示例题干：下列关于规则适用的一般表述，哪一项是正确的？';
+const SAMPLE_SECTION = '一、单项选择题。每题所设选项中只有一个正确答案';
+const SAMPLE_OPTS = ['A. 甲说法', 'B. 乙说法', 'C. 丙说法', 'D. 丁说法'];
 
-test('众合第1题：radio 单选，过滤「标记」，四选项配对', () => {
-	const html = fx('zhonghe-q1.html');
-	const r = buildQuestion(zhongheRaw({ type: 'radio', name: 'question37081', stem: stemOf(html), opts: pOpts(html), section: '一、单项选择题。每题所设选项中只有一个正确答案' }));
+test('页面解析：radio 单选，过滤「标记」，四选项配对', () => {
+	const r = buildQuestion(pageRaw({ type: 'radio', name: 'question1', stem: SAMPLE_STEM, opts: SAMPLE_OPTS, section: SAMPLE_SECTION }));
 	assert.equal(r.ok, true, r.reasons.join(';'));
 	assert.equal(r.question.qtype, 'single');
 	assert.equal(r.question.qtypeHintAgrees, true);
 	assert.deepEqual(r.question.opts.map((o) => o.letter), ['A', 'B', 'C', 'D']);
-	assert.match(r.question.opts[1].text, /^中国法的现代化进程始于19世纪末/);
-	assert.match(r.question.stem, /^关于法律发展的路径与特征/);
+	assert.deepEqual(r.question.opts.map((o) => o.text), ['甲说法', '乙说法', '丙说法', '丁说法']);
+	assert.equal(r.question.stem, SAMPLE_STEM);
 	assert.deepEqual(r.question.prog, [1, 10]);
-	assert.equal(r.question.questionKey, 'question37081');
+	assert.equal(r.question.questionKey, 'question1');
 	assert.ok(r.question.opts.every((o) => o.click));
 });
 
-test('众合第6题：checkbox 多选，导航里的「单项选择题」不干扰', () => {
-	const html = fx('zhonghe-q6.html');
-	const r = buildQuestion(zhongheRaw({ type: 'checkbox', name: 'question37082', stem: stemOf(html), opts: pOpts(html), section: '二、多项选择题。每题所设选项中至少有两个正确答案' }));
+test('页面解析：checkbox 多选，导航里的「单项选择题」不干扰', () => {
+	const r = buildQuestion(pageRaw({ type: 'checkbox', name: 'question2', stem: SAMPLE_STEM, opts: SAMPLE_OPTS, section: '二、多项选择题。每题所设选项中至少有两个正确答案' }));
 	assert.equal(r.ok, true, r.reasons.join(';'));
 	assert.equal(r.question.qtype, 'multi');
 	assert.equal(r.question.qtypeHintAgrees, true);
 	assert.equal(r.question.opts.length, 4);
-	assert.deepEqual(r.question.prog, [6, 10]);
+	assert.deepEqual(r.question.prog, [1, 10]);
 });
 
 test('无原生控件时，题型取离题目最近的分段标题而非导航分组', () => {
-	const html = fx('zhonghe-q6.html');
-	const raw = zhongheRaw({ type: 'checkbox', name: 'q', stem: stemOf(html), opts: pOpts(html), section: '二、多项选择题。每题所设选项中至少有两个正确答案' });
+	const raw = pageRaw({ type: 'checkbox', name: 'q', stem: SAMPLE_STEM, opts: SAMPLE_OPTS, section: '二、多项选择题。每题所设选项中至少有两个正确答案' });
 	raw.controlGroups = [];
 	const r = buildQuestion(raw);
 	assert.equal(r.question.qtype, 'multi');
@@ -68,8 +63,7 @@ test('无原生控件时，题型取离题目最近的分段标题而非导航�
 });
 
 test('控件被遮挡 → 不自洽', () => {
-	const html = fx('zhonghe-q1.html');
-	const raw = zhongheRaw({ type: 'radio', name: 'q', stem: stemOf(html), opts: pOpts(html), section: '' });
+	const raw = pageRaw({ type: 'radio', name: 'q', stem: SAMPLE_STEM, opts: SAMPLE_OPTS, section: '' });
 	raw.controlGroups[1].controls[2].covered = true;
 	const r = buildQuestion(raw);
 	assert.equal(r.ok, false);
@@ -77,8 +71,7 @@ test('控件被遮挡 → 不自洽', () => {
 });
 
 test('控件与正文数量不一致 → 不自洽', () => {
-	const html = fx('zhonghe-q1.html');
-	const raw = zhongheRaw({ type: 'radio', name: 'q', stem: stemOf(html), opts: pOpts(html).slice(0, 3), section: '' });
+	const raw = pageRaw({ type: 'radio', name: 'q', stem: SAMPLE_STEM, opts: SAMPLE_OPTS.slice(0, 3), section: '' });
 	assert.equal(buildQuestion(raw).ok, false);
 });
 
@@ -154,7 +147,7 @@ test('filterNonQuestionGroups：假阳性保护——长句命中关键词不误
 	// 选项正文很长，恰好包含"部门"二字（如"所属部门填写错误的说法是"），
 	// 不应被当成字段名过滤掉
 	const group = optionGroup(['A', 'B', 'C', 'D'], [
-		'A. 所属部门填写错误的说法是关于劳动合同的描述',
+		'A. 所属部门填写错误的说法是一条占位用的较长陈述',
 		'B. 与部门无关的另一种正式表述用于占位对齐长度',
 		'C. 第三个选项同样是完整陈述句不涉及字段名误判',
 		'D. 第四个选项继续保持陈述句风格避免长度过短',
@@ -190,17 +183,17 @@ test('filterNonQuestionGroups：groupLabel 命中关键词时整组过滤——�
 
 test('filterNonQuestionGroups：长题干被取作 groupLabel 时不得整组剔除（含关键词也只是正文语义）', () => {
 	// groupTitleOf 取的是控件组容器内的整段文本，题干正文常常也被它取到：
-	// 「关于劳动合同中部门调岗的说法，下列哪一项是正确的？」含关键词"部门"，
+	// 「关于部门设置与岗位调整的说法，下列哪一项是符合一般规则的？」含关键词"部门"，
 	// 但它是一句完整题干，不是字段标题——仅凭 includes 命中就整组删除会把
 	// 真正的考题候选清零，导致零候选、回退 OCR、最终转人工。
-	const stem = '关于劳动合同中部门调岗的说法，下列哪一项是正确的？';
+	const stem = '关于部门设置与岗位调整的说法，下列哪一项是符合一般规则的？';
 	assert.ok(stem.length > 12, '前提：该题干长度超过短字段阈值');
 	const group = {
 		...optionGroup(['A', 'B', 'C', 'D'], [
-			'A. 用人单位可单方调岗',
-			'B. 必须协商一致并书面变更',
-			'C. 只需口头通知即可',
-			'D. 调岗后劳动合同自动解除',
+			'A. 甲做法',
+			'B. 乙做法',
+			'C. 丙做法',
+			'D. 丁做法',
 		]),
 		groupLabel: stem,
 	};
@@ -358,7 +351,7 @@ function runCollectPage(rootNode, keywords) {
 function buildDeptAndQuestionDom() {
 	// .meta-field（部门干扰组）紧跟在 #opts（真题组）前面，两者是平级兄弟——
 	// 和真实验收页 mock/struct-filter.html 第1题的布局完全一致。
-	const stem = makeNode('div', { text: '1. 根据《劳动合同法》，用人单位与劳动者订立劳动合同，应当以下列哪种方式为准？', attrs: { class: 'stem' } });
+	const stem = makeNode('div', { text: '1. 根据一般规则，下列哪种做法符合规定的程序？', attrs: { class: 'stem' } });
 
 	const metaLabel = makeNode('div', { text: '所属部门（请选择）', attrs: { class: 'meta-label' } });
 	const deptLabels = ['A.研发部', 'B.市场部', 'C.财务部'].map((text, i) => {
@@ -599,12 +592,12 @@ test('第0层：题干取容器内第一个控件之前最长的一段文本', (
 	const field = structNode('div', {});
 	appendStruct(field,
 		structNode('div', { text: '2', rect: { left: 10, top: 20, width: 20, height: 20 } }),
-		structNode('div', { text: '关于劳动合同中部门调岗的说法，下列哪一项是正确的？', rect: { left: 10, top: 50, width: 600, height: 24 } }),
+		structNode('div', { text: '关于部门设置与岗位调整的说法，下列哪一项是符合一般规则的？', rect: { left: 10, top: 50, width: 600, height: 24 } }),
 		group,
 	);
 	const res = runStructPage(field, []);
 	assert.equal(res.textGroups.length, 1, '应识别出 1 个正文组');
-	assert.match(res.textGroups[0].stem, /关于劳动合同中部门调岗/, '题干应取最长的一段，而不是短题号');
+	assert.match(res.textGroups[0].stem, /关于部门设置与岗位调整/, '题干应取最长的一段，而不是短题号');
 });
 
 /* ── 整页多题：题干必须按位置就近匹配 ─────────────────

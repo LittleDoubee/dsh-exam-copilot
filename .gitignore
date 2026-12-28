@@ -43,3 +43,6 @@ DESIGN.md
 # 模拟考试页（由使用者自行测试，不发布）
 mock/
 node_modules.orig/
+
+# 真实页面快照（含考试原题内容，仅本地，不发布）
+/test/fixtures/
