@@ -2,7 +2,7 @@
 //
 // 背景：
 //   流程图题示例：「下图所示流程图中，缺失的环节应当是：」
-//   图里画的是「承印验证 → ??? → 交付印刷」，答案要看 `???` 处该填什么。
+//   图里画的是「登记核验 → ??? → 交付示例」，答案要看 `???` 处该填什么。
 //   OCR 只能读到题干和选项，**读不出图**，所以题库未命中时只能：
 //     ① 交给模型 —— 但纯文字模型看不到图，等于瞎猜
 //     ② 转人工
@@ -56,13 +56,13 @@ test('prompt 文本不能因为加了图就丢掉题干与选项', () => {
 		stem: '下图所示流程图中，缺失的环节应当是：',
 		qtype: '单选题',
 		opts: [
-			{ letter: 'A', text: '承印登记' },
+			{ letter: 'A', text: '现场登记' },
 			{ letter: 'B', text: '排版设计' },
 		],
 	};
 	const p = buildPrompt(q, { hasFigure: true });
 	assert.ok(p.user.includes(q.stem), '题干必须在 user 里');
-	assert.ok(p.user.includes('A. 承印登记'), '选项必须在 user 里');
+	assert.ok(p.user.includes('A. 现场登记'), '选项必须在 user 里');
 	assert.ok(p.user.includes('B. 排版设计'));
 });
 

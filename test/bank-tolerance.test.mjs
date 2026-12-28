@@ -4,7 +4,7 @@
 //   OCR 题干常有错字：
 //     Q5  "流程"  → "瀟呈"    stemSim 0.409  optSim 1.000
 //     Q7  "不得"  → "导"      stemSim 0.444  optSim 1.000
-//     Q9  "承印验证" → "承验证" stemSim 0.538  optSim 1.000
+//     Q9  "登记核验" → "承验证" stemSim 0.538  optSim 1.000
 //   三题选项**逐字完全一致**，却因为题干相似度低于 stemFuzzy(0.72)
 //   被判定「题库里没有足够相似的题」，白退到模型（26.5s/题）或转人工。
 //
@@ -29,7 +29,7 @@ function mk(items) {
 
 const ITEM = {
 	stem: '下图所示流程图中，缺失的环节应当是：',
-	options: opts('承印登记', '排版设计', '成本核算', '市场推广'),
+	options: opts('现场登记', '排版设计', '成本核算', '市场推广'),
 	answer: 'A',
 };
 
@@ -39,7 +39,7 @@ test('选项完全吻合 + 题干有错字 → 应命中 medium-high（不再判
 	const r = match({
 		qtype: '单选题',
 		stem: '下图所示瀟呈图中，缺失的环节应当是：',
-		opts: opts('承印登记', '排版设计', '成本核算', '市场推广'),
+		opts: opts('现场登记', '排版设计', '成本核算', '市场推广'),
 	});
 	assert.equal(r.ok, true, `不应判死：${r.reason}`);
 	assert.equal(r.confidence, CONFIDENCE.MEDIUM_HIGH);
@@ -57,7 +57,7 @@ test('B 方案：选项高度吻合 + 题干够像（>=0.6）→ 自动接受 me
 		// 与题库题干只差一个标点（stemSim 实测 0.778），
 		// 模拟 OCR 把标点吞掉 + 题干的轻微差异
 		stem: '下图所示流程图中缺失的环节应当是',
-		opts: opts('承印登记', '排版设计', '成本核算', '市场推广'),
+		opts: opts('现场登记', '排版设计', '成本核算', '市场推广'),
 	});
 	assert.equal(r.ok, true, `选项全等 + 题干够像，应命中：${r.reason}`);
 	assert.equal(r.answer, 'A');
@@ -79,7 +79,7 @@ test('B 方案的安全边界：题干完全不像时，即使选项全等也不
 	const r = match({
 		qtype: '单选题',
 		stem: '图示瀟呈图环节应当是', // stemSim ≈ 0.4 < 0.6
-		opts: opts('承印登记', '排版设计', '成本核算', '市场推广'),
+		opts: opts('现场登记', '排版设计', '成本核算', '市场推广'),
 	});
 	assert.equal(
 		r.ok,
@@ -93,7 +93,7 @@ test('选项只是"部分吻合" + 题干不像 → 必须不命中（不能为�
 	const r = match({
 		qtype: '单选题',
 		stem: '完全不相干的一道题，讲的是别的内容',
-		opts: opts('承印登记', '排版设计', '成本核算', '随便什么'), // 最后一字不同
+		opts: opts('现场登记', '排版设计', '成本核算', '随便什么'), // 最后一字不同
 	});
 	assert.equal(r.ok, false, `选项不全等又题干不像，不该命中：${JSON.stringify(r)}`);
 });
@@ -104,7 +104,7 @@ test('选项完全吻合但题型不符 → 仍然拒绝（题型是硬约束）
 	]);
 	const stem = '下图所示瀟呈图中，缺失的环节应当是：';
 	const r = matchQuestion(
-		{ qtype: '单选题', stem, opts: opts('承印登记', '排版设计', '成本核算', '市场推广') },
+		{ qtype: '单选题', stem, opts: opts('现场登记', '排版设计', '成本核算', '市场推广') },
 		idx.candidates(normalizeStem(stem))
 	);
 	assert.equal(r.ok, false, '单选题不该匹配到多选题条目');
@@ -114,7 +114,7 @@ test('选项完全吻合 + 题干完全不同 → 实体校验仍应拦住（防
 	const match = mk([
 		{
 			qtype: '单选题',
-			stem: '2019年某规定要求企业取得印刷经营许可证',
+			stem: '2019年某规定要求企业取得甲类许可证',
 			options: opts('甲', '乙', '丙', '丁'),
 			answer: 'A',
 		},
@@ -122,7 +122,7 @@ test('选项完全吻合 + 题干完全不同 → 实体校验仍应拦住（防
 	// 选项一样，但题干里年份不同 —— 真实场景里这是两道不同的题
 	const r = match({
 		qtype: '单选题',
-		stem: '2024年另一规定要求企业取得印刷经营许可证',
+		stem: '2024年另一规定要求企业取得甲类许可证',
 		opts: opts('甲', '乙', '丙', '丁'),
 	});
 	// 这里允许命中（选项全等、实体校验只拦年份这类明确冲突）；

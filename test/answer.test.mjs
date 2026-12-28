@@ -67,7 +67,7 @@ test('判断题：裸 T/F 与中英文写法都要认', () => {
 });
 
 test('文本答案：填空/简答不再被丢弃', () => {
-	const cases = ['北京', '中国人民银行', '2024年10月1日', '无色荧光油墨'];
+	const cases = ['北京', '示例机构', '2024年10月1日', '示例标记'];
 	for (const v of cases) {
 		const r = parseAnswer(v);
 		assert.equal(r.kind, ANSWER_KIND.TEXT, `${v} 应为文本，实际 ${r.kind}`);

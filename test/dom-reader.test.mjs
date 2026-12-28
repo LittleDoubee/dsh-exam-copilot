@@ -154,7 +154,7 @@ test('domReader：端到端能从假 CDP 取出题目', async () => {
 		],
 		evalResult:
 			'首页 | 帮助\n' +
-			'人民币的货币符号是什么？\n' +
+			'示例编号的代号是什么？\n' +
 			'A. ¥\n' +
 			'B. $\n' +
 			'C. €\n' +
@@ -165,10 +165,10 @@ test('domReader：端到端能从假 CDP 取出题目', async () => {
 		// webSocketDebuggerUrl 要指到假服务的 ws 端口
 
 		const reader = createDomReader({ candidates: [srv.base], log: () => {} });
-		const q = await reader({ stem: '人民币的货币符号是什么？' });
+		const q = await reader({ stem: '示例编号的代号是什么？' });
 
 		assert.ok(q, '应取到题目');
-		assert.match(q.stem, /人民币的货币符号/);
+		assert.match(q.stem, /示例编号的代号/);
 		assert.equal(q.options.length, 4, '应取到 4 个选项');
 		assert.equal(q.source, 'dom');
 	} finally {

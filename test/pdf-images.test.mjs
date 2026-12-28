@@ -26,7 +26,7 @@ test('取出 JPEG 页图，按出现顺序，并带宽高', () => {
 	assert.ok(imgs[1].data.equals(b));
 });
 
-test('小图（图标 / 水印）丢掉；非 JPEG 过滤器的位图不取', () => {
+test('小图（图标 / 示例标记）丢掉；非 JPEG 过滤器的位图不取', () => {
 	const imgs = pdfPageImages(pdf([
 		[imgDict(64, 64), JPEG(20)],
 		[imgDict(1200, 1600, '/FlateDecode'), Buffer.alloc(30, 1)],

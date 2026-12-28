@@ -90,7 +90,7 @@ test('docx：段落/表格/换行都要保住结构', { skip: !HAS_PY && '没有
 			'-c',
 			`from docx import Document
 d=Document()
-d.add_paragraph("1. 下列哪种颜色是面额数字的颜色？（单选）")
+d.add_paragraph("1. 下列哪种颜色是示例标记的颜色？（单选）")
 d.add_paragraph("A. 红色")
 d.add_paragraph("B. 蓝色")
 d.add_paragraph("答案：B")
@@ -117,7 +117,7 @@ d.save(r"${f}")`,
 	assert.ok(lines.some((l) => l.includes('2. 表格题') && l.includes('\t')), '表格行应用制表符连接各单元格');
 
 	// 中文不能乱码
-	assert.ok(text.includes('面额数字'), '中文应正确解码');
+	assert.ok(text.includes('示例标记'), '中文应正确解码');
 
 	fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -134,10 +134,10 @@ wb=Workbook()
 ws=wb.active
 ws.title="单选"
 ws.append(["题干","A","B","C","答案"])
-ws.append(["1. 面额数字颜色","红色","蓝色","绿色","B"])
+ws.append(["1. 示例标记颜色","红色","蓝色","绿色","B"])
 ws2=wb.create_sheet("判断")
 ws2.append(["题干","答案"])
-ws2.append(["2. 隐形面额数字是凹印的","T"])
+ws2.append(["2. 示例标记是压印的","T"])
 wb.save(r"${f}")`,
 		],
 		{ stdio: 'ignore' }
@@ -153,9 +153,9 @@ wb.save(r"${f}")`,
 	assert.ok(text.includes('# 判断'), '第二个表也要读');
 	// 单元格用 \t 连接 —— importer 的 CSV 解析器会自动识别 \t
 	assert.ok(text.includes('题干\tA\tB\tC\t答案'), '表头行应用制表符连接');
-	assert.ok(text.includes('1. 面额数字颜色\t红色\t蓝色\t绿色\tB'), '数据行应完整');
+	assert.ok(text.includes('1. 示例标记颜色\t红色\t蓝色\t绿色\tB'), '数据行应完整');
 	// 数字型答案（不是共享字符串）也要出来
-	assert.ok(text.includes('2. 隐性面额数字是凹印的\tT'.replace('性', '形')), '判断表内容应读出');
+	assert.ok(text.includes('2. 隐性示例标记是压印的\tT'.replace('性', '形')), '判断表内容应读出');
 
 	fs.rmSync(dir, { recursive: true, force: true });
 });

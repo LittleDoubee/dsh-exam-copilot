@@ -2,7 +2,7 @@
 //
 // 重点关注"会给出自信错误答案"的路径 —— 这是实测踩过的坑区：
 //   第 12 题：题干相同但选项/答案相反
-//   第 18 题：选项相似度 0.93 但面额不同（10元 vs 20元）
+//   第 18 题：选项相似度 0.93 但数值不同（10元 vs 20元）
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -32,8 +32,8 @@ function tmp() {
 /* ── 归一化 ───────────────────────────────────────────── */
 
 test('normalizeStem: 去题号/标点/全角，压空白', () => {
-	const a = normalizeStem('1. 《中国人民银行法》中，人民币的单位是（）？');
-	const b = normalizeStem('《中国人民银行法》中 人民币的单位是');
+	const a = normalizeStem('1. 《示例法》中，示例单位是（）？');
+	const b = normalizeStem('《示例法》中 示例单位是');
 	assert.equal(a, b, `应归一化成同一串，实际:\n${a}\n${b}`);
 });
 
@@ -50,12 +50,12 @@ test('normalizeAnswer: 各种答案写法', () => {
 test('jaccard: 相似度基本性质', () => {
 	assert.equal(jaccard('abc', 'abc'), 1);
 	assert.equal(jaccard('abc', 'xyz'), 0);
-	assert.ok(jaccard('人民币的单位是元', '人民币的单位是角') > 0.5);
+	assert.ok(jaccard('示例单位是元', '示例单位是角') > 0.5);
 });
 
 /* ── 关键实体（实测第 18 题的防线）───────────────────── */
 
-test('extractEntities: 抽出面额/年份/数量/百分比', () => {
+test('extractEntities: 抽出数值/年份/数量/百分比', () => {
 	const e = extractEntities('2019年版10元纸币，5张，含50%的纤维');
 	assert.deepEqual([...e.金额], ['10']);
 	assert.deepEqual([...e.年份], ['2019']);
@@ -63,16 +63,16 @@ test('extractEntities: 抽出面额/年份/数量/百分比', () => {
 	assert.deepEqual([...e.百分比], ['50']);
 });
 
-test('checkEntities: 面额不同必须判冲突（第 18 题场景）', () => {
-	const a = '20元和5元的无色荧光特征是什么？';
-	const b = '10元和1元的无色荧光特征是什么？';
+test('checkEntities: 数值不同必须判冲突（第 18 题场景）', () => {
+	const a = '20元和5元的示例特征是什么？';
+	const b = '10元和1元的示例特征是什么？';
 	const r = checkEntities(a, b);
-	assert.equal(r.ok, false, '面额不同必须冲突');
+	assert.equal(r.ok, false, '数值不同必须冲突');
 	assert.ok(r.conflicts.some((c) => c.type === '金额'));
 });
 
 test('checkEntities: 同类实体一致时不冲突', () => {
-	const r = checkEntities('2019年版100元纸币', '2019年版100元纸币的防伪特征');
+	const r = checkEntities('2019年版100元纸币', '2019年版100元纸币的示例特征');
 	assert.equal(r.ok, true);
 });
 
@@ -102,7 +102,7 @@ test('optionsSimilarity: 数量不一致要扣分', () => {
 const BANK = [
 	{
 		qtype: '单选题',
-		stem: '《中国人民银行法》规定，人民币的单位是什么？',
+		stem: '《示例法》规定，示例单位是什么？',
 		options: [
 			{ letter: 'A', text: '元' },
 			{ letter: 'B', text: '角' },
@@ -113,18 +113,18 @@ const BANK = [
 	},
 	{
 		qtype: '多选题',
-		stem: '下列属于人民币防伪特征的有？',
+		stem: '下列属于示例特征的有？',
 		options: [
-			{ letter: 'A', text: '水印' },
-			{ letter: 'B', text: '安全线' },
-			{ letter: 'C', text: '光变油墨' },
-			{ letter: 'D', text: '普通胶印' },
+			{ letter: 'A', text: '示例标记' },
+			{ letter: 'B', text: '示例条目' },
+			{ letter: 'C', text: '示例变色标记' },
+			{ letter: 'D', text: '普通打印' },
 		],
 		answer: 'ABC',
 	},
 	{
 		qtype: '判断题',
-		stem: '人民币是我国法定货币。',
+		stem: '示例规则是通用规则。',
 		options: [
 			{ letter: 'A', text: '正确' },
 			{ letter: 'B', text: '错误' },
@@ -136,7 +136,7 @@ const BANK = [
 test('matchQuestion: 完全一致的题给高置信', () => {
 	const q = {
 		qtype: '单选题',
-		stem: '《中国人民银行法》规定，人民币的单位是什么？',
+		stem: '《示例法》规定，示例单位是什么？',
 		opts: BANK[0].options,
 	};
 	const r = matchQuestion(q, BANK);
@@ -149,7 +149,7 @@ test('matchQuestion: 完全一致的题给高置信', () => {
 test('matchQuestion: 题干一致但选项相反 → 中置信（第 12 题场景）', () => {
 	const q = {
 		qtype: '单选题',
-		stem: '《中国人民银行法》规定，人民币的单位是什么？',
+		stem: '《示例法》规定，示例单位是什么？',
 		// 选项完全换了
 		opts: [
 			{ letter: 'A', text: '美元' },
@@ -164,11 +164,11 @@ test('matchQuestion: 题干一致但选项相反 → 中置信（第 12 题场�
 	assert.equal(AUTO_ACCEPT.has(r.confidence), false, '中置信不能自动采用');
 });
 
-test('matchQuestion: 题干面额不同 → 不匹配（第 18 题场景）', () => {
+test('matchQuestion: 题干数值不同 → 不匹配（第 18 题场景）', () => {
 	const bank = [
 		{
 			qtype: '单选题',
-			stem: '20元和5元的无色荧光特征是什么？',
+			stem: '20元和5元的示例特征是什么？',
 			options: [
 				{ letter: 'A', text: '甲' },
 				{ letter: 'B', text: '乙' },
@@ -179,17 +179,17 @@ test('matchQuestion: 题干面额不同 → 不匹配（第 18 题场景）', ()
 	];
 	const q = {
 		qtype: '单选题',
-		stem: '10元和1元的无色荧光特征是什么？',
+		stem: '10元和1元的示例特征是什么？',
 		opts: bank[0].options,
 	};
 	const r = matchQuestion(q, bank);
-	assert.equal(r.ok, false, '面额不同绝不能让实体校验通过');
+	assert.equal(r.ok, false, '数值不同绝不能让实体校验通过');
 });
 
 test('matchQuestion: 题型硬约束 —— 单选不会匹配到多选条目', () => {
 	const q = {
 		qtype: '单选题',
-		stem: '下列属于人民币防伪特征的有？',
+		stem: '下列属于示例特征的有？',
 		opts: BANK[1].options,
 	};
 	const r = matchQuestion(q, BANK);
@@ -213,12 +213,12 @@ test('matchQuestion: 空题库/空题不崩', () => {
 test('BankIndex: 按长度分桶仍能找到正确答案', () => {
 	const idx = new BankIndex(BANK);
 	assert.equal(idx.size, 3);
-	const stemNorm = normalizeStem('《中国人民银行法》规定，人民币的单位是什么？');
+	const stemNorm = normalizeStem('《示例法》规定，示例单位是什么？');
 	const cands = idx.candidates(stemNorm);
 	assert.ok(cands.length > 0, '应能取到候选');
 	// 用候选跑匹配，结果应与全表一致
 	const r = matchQuestion(
-		{ qtype: '单选题', stem: '《中国人民银行法》规定，人民币的单位是什么？', opts: BANK[0].options },
+		{ qtype: '单选题', stem: '《示例法》规定，示例单位是什么？', opts: BANK[0].options },
 		cands
 	);
 	assert.equal(r.answer, 'A');
@@ -230,8 +230,8 @@ test('BankStore: 创建/追加/读取/删除', () => {
 	const dir = tmp();
 	const s = new BankStore(dir);
 
-	const meta = s.create({ id: 'b1', name: '货金题库', category: '金融' });
-	assert.equal(meta.name, '货金题库');
+	const meta = s.create({ id: 'b1', name: '示例题库', category: '金融' });
+	assert.equal(meta.name, '示例题库');
 	assert.equal(meta.count, 0);
 
 	s.appendItems('b1', [{ stem: '题1', answer: 'A' }, { stem: '题2', answer: 'B' }]);
@@ -315,23 +315,23 @@ test('dedupe: 同题干同答案去重，不同答案保留（版本冲突）', 
 
 const SAMPLE_TEXT = `
 单选题
-1. 《中国人民银行法》规定，人民币的单位是什么？
+1. 《示例法》规定，示例单位是什么？
 A. 元
 B. 角
 C. 分
 D. 厘
 答案：A
 
-2. 下列属于人民币防伪特征的有？
-A. 水印
-B. 安全线
-C. 光变油墨
-D. 普通胶印
+2. 下列属于示例特征的有？
+A. 示例标记
+B. 示例条目
+C. 示例变色标记
+D. 普通打印
 答案：ABC
 多选题
 
 判断题
-3. 人民币是我国法定货币。
+3. 示例规则是通用规则。
 A. 正确
 B. 错误
 答案：对
@@ -341,7 +341,7 @@ test('splitTextIntoItems: 切出 3 题，含题干/选项/答案/题型', () => 
 	const { items, warnings } = splitTextIntoItems(SAMPLE_TEXT);
 	assert.equal(items.length, 3, `应切出 3 题，实际 ${items.length}；警告: ${warnings.join(';')}`);
 
-	assert.match(items[0].stem, /人民币的单位/);
+	assert.match(items[0].stem, /示例单位/);
 	assert.equal(items[0].options.length, 4);
 	assert.equal(items[0].answer, 'A');
 	assert.equal(items[0].qtype, '单选题');
@@ -382,12 +382,12 @@ test('inferQtype: 按答案与选项数推断', () => {
 
 test('parseCsv: 表头 + 选项列 + 答案列', () => {
 	const csv = `题干,A,B,C,D,答案
-人民币的单位,元,角,分,厘,A
-防伪特征,水印,安全线,光变油墨,胶印,ABC
+示例单位,元,角,分,厘,A
+示例特征,示例标记,示例条目,示例变色标记,打印,ABC
 `;
 	const { items, warnings } = parseCsv(csv);
 	assert.equal(items.length, 2, `警告: ${warnings.join(';')}`);
-	assert.equal(items[0].stem, '人民币的单位');
+	assert.equal(items[0].stem, '示例单位');
 	assert.equal(items[0].options.length, 4);
 	assert.equal(items[0].answer, 'A');
 	assert.equal(items[1].answer, 'ABC');

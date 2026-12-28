@@ -103,7 +103,7 @@ function question(name, x0 = 10, y0 = 40) {
 			el('input', { attrs: { type: 'radio', name, value: 'ABCD'[i] }, rect: { x: x0, y: y0 + i * 30, w: 16, h: 16 } }),
 			el('span', { text: t, rect: { x: x0 + 20, y: y0 + i * 30, w: 150, h: 20 } })));
 	return el('div', { rect: { x: x0, y: 0, w: 400, h: 200 } },
-		el('p', { text: '1. 劳动合同应当以哪种方式订立？', rect: { x: x0, y: 0, w: 400, h: 30 } }),
+		el('p', { text: '1. 示例协议应当以哪种方式订立？', rect: { x: x0, y: 0, w: 400, h: 30 } }),
 		el('div', { rect: { x: x0, y: y0, w: 300, h: 120 } }, ...opts));
 }
 

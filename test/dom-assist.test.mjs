@@ -23,12 +23,12 @@ import {
 
 test('正常的 OCR 结果不需要 DOM（不能每次都去连浏览器）', () => {
 	const q = {
-		stem: '《中国人民银行货币鉴别及假币收缴、鉴定管理办法》中所指的人民币（）。',
+		stem: '《示例管理办法》中所指的示例对象（）。',
 		opts: [
-			{ letter: 'A', text: '指中国人民银行发行的法定货币' },
-			{ letter: 'B', text: '指正在流通的人民币' },
-			{ letter: 'C', text: '指中国人民银行发行的法定货币，包括流通币和纪念币' },
-			{ letter: 'D', text: '指人民币纸币' },
+			{ letter: 'A', text: '指甲类情形' },
+			{ letter: 'B', text: '指正在使用的样例' },
+			{ letter: 'C', text: '指甲类情形，包括常规类和特殊类' },
+			{ letter: 'D', text: '指样例纸件' },
 		],
 		qtype: '单选题',
 	};
@@ -98,18 +98,18 @@ test('能从页面文本里按 OCR 题干锚点找到题目', () => {
 	const lines = [
 		'首页 | 我的考试 | 帮助',
 		'广告：限时优惠，点击领取',
-		'1. 人民币的货币符号是（）。',
+		'1. 示例编号的代号是（）。',
 		'A. ¥',
 		'B. $',
 		'C. €',
 		'D. £',
 		'2. 下一道题的内容',
 	];
-	const ocr = { stem: '人民币的货币符号是（）。', opts: [] };
+	const ocr = { stem: '示例编号的代号是（）。', opts: [] };
 	const r = pickQuestionFromLines(lines, ocr);
 
 	assert.ok(r, '应找到题目');
-	assert.match(r.stem, /人民币的货币符号/);
+	assert.match(r.stem, /示例编号的代号/);
 	assert.equal(r.options.length, 4);
 	assert.equal(r.options[0].letter, 'A');
 	assert.equal(r.options[0].text, '¥');
@@ -139,12 +139,12 @@ test('选项收集到下一题题号就停', () => {
 test('选项续行能合并（多行选项）', () => {
 	// 题干要够长（锚点匹配要求前 4 个字符，太短会拒绝匹配 —— 这是有意的保护）
 	const lines = [
-		'1. 人民币的货币符号是什么？',
+		'1. 示例编号的代号是什么？',
 		'A. 这是一个很长的选项，',
 		'占了第二行',
 		'B. 另一个选项',
 	];
-	const r = pickQuestionFromLines(lines, { stem: '人民币的货币符号是什么？' });
+	const r = pickQuestionFromLines(lines, { stem: '示例编号的代号是什么？' });
 	assert.ok(r, '应找到题目');
 	assert.equal(r.options.length, 2);
 	assert.match(r.options[0].text, /占了第二行/, '续行应合并进上一个选项');
@@ -182,10 +182,10 @@ test('合并：OCR 选项更多时保留 OCR 的（DOM 可能被浮层干扰）'
 });
 
 test('合并：题干用 DOM 的（真实文本比看图猜字可信）', () => {
-	const ocr = { stem: '人民币的货币符叨是（）', opts: [{ letter: 'A', text: '¥' }] };
-	const dom = { stem: '人民币的货币符号是（）。', options: [{ letter: 'A', text: '¥' }] };
+	const ocr = { stem: '示例对象的货币符叨是（）', opts: [{ letter: 'A', text: '¥' }] };
+	const dom = { stem: '示例编号的代号是（）。', options: [{ letter: 'A', text: '¥' }] };
 	const m = mergeDomResult(ocr, dom);
-	assert.match(m.stem, /符号/);
+	assert.match(m.stem, /代号/);
 });
 
 test('合并：答案不由 DOM 决定（页面上通常没有答案）', () => {

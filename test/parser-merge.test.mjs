@@ -2,12 +2,12 @@
 //
 // （Windows OCR）：
 //     'A'               y=94  h=11
-//     '印刷经营许可证'    y=93  h=14     ← 正文的 y 比字母还小 1px
+//     '甲类许可证'    y=93  h=14     ← 正文的 y 比字母还小 1px
 //     'B'               y=152 h=11
-//     '出版物经营许可证'  y=151 h=14
+//     '乙类许可证'  y=151 h=14
 //
 // 按 (y, x) 排序后**正文排在字母前面**，于是：
-//   * 第一个正文被算进题干（题干末尾多出"印刷经营许可证"）
+//   * 第一个正文被算进题干（题干末尾多出"甲类许可证"）
 //   * 每个选项拿到的是**下一项**的正文 → 整体错位一格
 //   * 字母仍然 A,B,C,D 连续 → 完整性门禁不报错 → **静默答错**
 //
@@ -65,10 +65,10 @@ function splitRows(stem = '1·下列哪项正确？') {
 		{ text: 'B', x: 38, y: 152, w: 9, h: 11 },
 		{ text: 'C', x: 38, y: 211, w: 9, h: 11 },
 		{ text: 'D', x: 38, y: 269, w: 9, h: 11 },
-		{ text: '印刷经营许可证', x: 60, y: 93, w: 120, h: 14 },
-		{ text: '出版物经营许可证', x: 60, y: 151, w: 130, h: 14 },
-		{ text: '特种行业许可证', x: 60, y: 209, w: 120, h: 15 },
-		{ text: '营业执照即可', x: 60, y: 268, w: 90, h: 13 },
+		{ text: '甲类许可证', x: 60, y: 93, w: 120, h: 14 },
+		{ text: '乙类许可证', x: 60, y: 151, w: 130, h: 14 },
+		{ text: '丙类许可证', x: 60, y: 209, w: 120, h: 15 },
+		{ text: '丁类证明即可', x: 60, y: 268, w: 90, h: 13 },
 	];
 }
 
@@ -78,10 +78,10 @@ test('字母与正文分行时，必须正确配对（不能整体错位一格�
 	assert.equal(p.opts.length, 4, `选项数应为 4，实际 ${p.opts.length}`);
 
 	const want = [
-		['A', '印刷经营许可证'],
-		['B', '出版物经营许可证'],
-		['C', '特种行业许可证'],
-		['D', '营业执照即可'],
+		['A', '甲类许可证'],
+		['B', '乙类许可证'],
+		['C', '丙类许可证'],
+		['D', '丁类证明即可'],
 	];
 	for (let i = 0; i < 4; i++) {
 		assert.equal(p.opts[i].letter, want[i][0], `第 ${i + 1} 项字母错`);
@@ -98,7 +98,7 @@ test('字母与正文分行时，题干不能被首个选项正文污染', (t) =
 	if (!PY) return t.skip('没有可用的 Python');
 	const p = parse(splitRows());
 	assert.ok(
-		!p.stem.includes('印刷经营许可证'),
+		!p.stem.includes('甲类许可证'),
 		`题干被首个选项正文污染了：「${p.stem}」。` +
 			'这会让题干相似度虚低，把本该高置信的题降成 medium。'
 	);
@@ -108,29 +108,29 @@ test('正文 y 比字母大（正常顺序）时同样要配对', (t) => {
 	if (!PY) return t.skip('没有可用的 Python');
 	// 换成正文 y 比字母大 1px 的情形
 	const rows = splitRows().map((r) => {
-		if (r.text === '印刷经营许可证') return { ...r, y: 95 };
-		if (r.text === '出版物经营许可证') return { ...r, y: 153 };
+		if (r.text === '甲类许可证') return { ...r, y: 95 };
+		if (r.text === '乙类许可证') return { ...r, y: 153 };
 		return r;
 	});
 	const p = parse(rows);
-	assert.equal(p.opts[0].text, '印刷经营许可证');
-	assert.equal(p.opts[1].text, '出版物经营许可证');
+	assert.equal(p.opts[0].text, '甲类许可证');
+	assert.equal(p.opts[1].text, '乙类许可证');
 });
 
 test('已经合在一行的情况不能被破坏（回归）', (t) => {
 	if (!PY) return t.skip('没有可用的 Python');
-	// 这是更常见的形态：OCR 直接给出 "A印刷经营许可证"
+	// 这是更常见的形态：OCR 直接给出 "A甲类许可证"
 	const rows = [
 		{ text: '1·下列哪项正确？', x: 27, y: 33, w: 480, h: 16 },
-		{ text: 'A印刷经营许可证', x: 38, y: 94, w: 130, h: 14 },
-		{ text: 'B出版物经营许可证', x: 38, y: 152, w: 140, h: 14 },
-		{ text: 'C特种行业许可证', x: 38, y: 211, w: 130, h: 15 },
-		{ text: 'D营业执照即可', x: 38, y: 269, w: 100, h: 13 },
+		{ text: 'A甲类许可证', x: 38, y: 94, w: 130, h: 14 },
+		{ text: 'B乙类许可证', x: 38, y: 152, w: 140, h: 14 },
+		{ text: 'C丙类许可证', x: 38, y: 211, w: 130, h: 15 },
+		{ text: 'D丁类证明即可', x: 38, y: 269, w: 100, h: 13 },
 	];
 	const p = parse(rows);
 	assert.equal(p.opts.length, 4);
-	assert.equal(p.opts[0].text, '印刷经营许可证');
-	assert.equal(p.opts[3].text, '营业执照即可');
+	assert.equal(p.opts[0].text, '甲类许可证');
+	assert.equal(p.opts[3].text, '丁类证明即可');
 });
 
 test('判断题（2 项）分行也要配对', (t) => {

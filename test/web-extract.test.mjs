@@ -527,12 +527,12 @@ function hiddenInputOption({ name, value, letter, body, y, containerClass = 'opt
 
 test('第0层：input 隐藏时用外层可见容器取文字与字母', () => {
 	// 控件本身 display:none、rect 全 0；字母与正文都在外层 div 上。
-	const a = hiddenInputOption({ name: 'q3', value: '', letter: 'A', body: '一级市场', y: 100 });
-	const b = hiddenInputOption({ name: 'q3', value: '', letter: 'B', body: '二级市场', y: 140 });
+	const a = hiddenInputOption({ name: 'q3', value: '', letter: 'A', body: '类别甲', y: 100 });
+	const b = hiddenInputOption({ name: 'q3', value: '', letter: 'B', body: '类别乙', y: 140 });
 	const group = structNode('div', { attrs: { class: 'ui-controlgroup' } });
 	appendStruct(group, a, b);
 	const field = structNode('div', { attrs: { class: 'field' } });
-	const label = structNode('div', { text: '1、证券发行市场又被称为（ ）。', rect: { left: 10, top: 40, width: 600, height: 24 } });
+	const label = structNode('div', { text: '1、某类业务又被称为（ ）。', rect: { left: 10, top: 40, width: 600, height: 24 } });
 	appendStruct(field, label, group);
 
 	const res = runStructPage(field, []);
@@ -541,7 +541,7 @@ test('第0层：input 隐藏时用外层可见容器取文字与字母', () => {
 	assert.equal(g.name, 'q3');
 	assert.equal(g.controls.length, 2);
 	assert.deepEqual(g.controls.map((c) => c.letter), ['A', 'B'], '字母应从外层容器文本前缀提取');
-	assert.match(g.controls[0].label, /一级市场/);
+	assert.match(g.controls[0].label, /类别甲/);
 	assert.equal(g.controls[0].visible, true, '控件隐藏但外层容器可见，应判为可见');
 	assert.ok(g.controls[0].rect && g.controls[0].rect.w > 0, '点击坐标应取可见容器的 rect');
 });
@@ -701,7 +701,7 @@ test('Bug1：正文组自身没有题干时，findStem 会取到上一题的题�
 	// used 集合拦不住这种情况——它是"不同 textGroup 带着相同内容"。
 	const f19 = structNode('div', { rect: { left: 0, top: 4900, width: 600, height: 200 } });
 	appendStruct(f19, structNode('div', {
-		text: '19、结构化金融衍生产品，按（ ）分类，',
+		text: '19、示例条目，按（ ）分类，',
 		rect: { left: 0, top: 4900, width: 600, height: 24 },
 	}));
 	// 第 19 题选项组
@@ -749,17 +749,17 @@ test('Bug1：正文组缺失时不得回退到 groupLabel（那是上一题的�
 	const raw = {
 		dpr: 1, navMax: 0, scrollY: 0,
 		controlGroups: [
-			mk('q19', 5000, '19、结构化金融衍生产品，按（ ）分类，'),
+			mk('q19', 5000, '19、示例条目，按（ ）分类，'),
 			// 第 20 题的 groupLabel 被错取成第 19 题的题干
-			mk('q20', 5238, '19、结构化金融衍生产品，按（ ）分类，'),
-			mk('q21', 5476, '21、按组织方式划分，金融市场可分为（）'),
+			mk('q20', 5238, '19、示例条目，按（ ）分类，'),
+			mk('q21', 5476, '21、按组织方式划分，示例类别可分为（）'),
 		],
 		textGroups: [
-			{ visible: true, rect: { x: 10, y: 4960, w: 600, h: 24 }, stem: '19、结构化金融衍生产品，按（ ）分类，', items: [
+			{ visible: true, rect: { x: 10, y: 4960, w: 600, h: 24 }, stem: '19、示例条目，按（ ）分类，', items: [
 				{ text: 'A. 甲', visible: true, rect: { x: 10, y: 5020, w: 300, h: 24 } },
 				{ text: 'B. 乙', visible: true, rect: { x: 10, y: 5060, w: 300, h: 24 } },
 			] },
-			{ visible: true, rect: { x: 10, y: 5436, w: 600, h: 24 }, stem: '21、按组织方式划分，金融市场可分为（）', items: [
+			{ visible: true, rect: { x: 10, y: 5436, w: 600, h: 24 }, stem: '21、按组织方式划分，示例类别可分为（）', items: [
 				{ text: 'A. 甲', visible: true, rect: { x: 10, y: 5496, w: 300, h: 24 } },
 				{ text: 'B. 乙', visible: true, rect: { x: 10, y: 5536, w: 300, h: 24 } },
 			] },
@@ -786,7 +786,7 @@ test('Bug1：正文组自身没有题干时，findStem 会取到上一题的题�
 
 	const f19 = structNode('div', { rect: { left: 0, top: 4900, width: 600, height: 200 } });
 	appendStruct(f19, structNode('div', {
-		text: '19、结构化金融衍生产品，按（ ）分类，',
+		text: '19、示例条目，按（ ）分类，',
 		rect: { left: 0, top: 4900, width: 600, height: 24 },
 	}));
 	const opts19 = structNode('div', { rect: { left: 10, top: 4960, width: 400, height: 80 } });
@@ -824,7 +824,7 @@ test('Bug1：两个不同正文组带着相同题干（findStem 串到上一题�
 			{ letter: 'B', label: 'B. 乙', visible: true, covered: false, rect: { x: 10, y: y + 40, w: 300, h: 24 } },
 		],
 	});
-	const STEM19 = '19、结构化金融衍生产品，按（ ）分类，';
+	const STEM19 = '19、示例条目，按（ ）分类，';
 	const raw = {
 		dpr: 1, navMax: 0, scrollY: 0,
 		controlGroups: [mk('q19', 5075), mk('q20', 5313), mk('q21', 5551)],
@@ -839,7 +839,7 @@ test('Bug1：两个不同正文组带着相同题干（findStem 串到上一题�
 				{ text: 'A. 丙', visible: true, rect: { x: 10, y: 5313, w: 300, h: 24 } },
 				{ text: 'B. 丁', visible: true, rect: { x: 10, y: 5353, w: 300, h: 24 } },
 			] },
-			{ visible: true, rect: { x: 10, y: 5511, w: 600, h: 24 }, stem: '21、按组织方式划分，金融市场可分为（）', items: [
+			{ visible: true, rect: { x: 10, y: 5511, w: 600, h: 24 }, stem: '21、按组织方式划分，示例类别可分为（）', items: [
 				{ text: 'A. 戊', visible: true, rect: { x: 10, y: 5551, w: 300, h: 24 } },
 				{ text: 'B. 己', visible: true, rect: { x: 10, y: 5591, w: 300, h: 24 } },
 			] },

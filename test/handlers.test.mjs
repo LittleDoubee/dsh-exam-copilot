@@ -411,21 +411,17 @@ test('banks.match：修复后必须能命中（normalizeStem 未定义回归）'
 
 		// ★ 修复前这里返回 { ok:false, error:{ code:'INTERNAL',
 		//    message:'normalizeStem is not defined' } }
+		const first = JSON.parse(fs.readFileSync(SAMPLE_BANK, 'utf8')).items[0];
 		const matched = await rpc('banks.match', {
 			id: bankId,
 			question: {
-				stem: '根据《印刷业管理条例》，从事出版物印刷经营活动的企业，应当取得下列哪项许可？',
-				qtype: '单选题',
-				opts: [
-					{ letter: 'A', text: '印刷经营许可证' },
-					{ letter: 'B', text: '出版物经营许可证' },
-					{ letter: 'C', text: '特种行业许可证' },
-					{ letter: 'D', text: '营业执照即可' },
-				],
+				stem: first.stem,
+				qtype: first.qtype,
+				opts: first.options,
 			},
 		});
 		assert.equal(matched.ok, true, `banks.match 崩了：${JSON.stringify(matched.error)}`);
-		assert.equal(matched.value.answer, 'A');
+		assert.equal(matched.value.answer, first.answer);
 		assert.equal(matched.value.confidence, 'high');
 		assert.equal(matched.value.autoAccept, true, 'high 必须落在 AUTO_ACCEPT 里');
 	} finally {
@@ -527,14 +523,14 @@ test('banks.search：真跑 handler 能返回命中（动态 import 路径错误
 	const { cleanup } = h;
 	try {
 		const bankId = await makeBankWithItems(h, [
-			'1. 根据《印刷业管理条例》，从事出版物印刷经营活动应当取得什么许可？\nA. 印刷经营许可证\nB. 出版物经营许可证\n答案：A',
+			'1. 根据《示例条例》，从事示例经营活动应当取得什么许可？\nA. 甲类许可证\nB. 乙类许可证\n答案：A',
 			'2. 完全无关的一道会计题目，关于资产负债表的内容。\nA. 甲\nB. 乙\n答案：B',
 		]);
-		const res = await h.rpc('banks.search', { id: bankId, q: '印刷经营' });
+		const res = await h.rpc('banks.search', { id: bankId, q: '示例经营' });
 		assert.equal(res.ok, true, '搜索不能报错：' + JSON.stringify(res.error));
 		assert.ok(Array.isArray(res.value.hits), 'hits 必须是数组');
 		assert.ok(res.value.hits.length > 0, '必须命中至少一条');
-		assert.match(String(res.value.hits[0].stem), /印刷业管理条例/, '命中的应是被搜的那条');
+		assert.match(String(res.value.hits[0].stem), /示例条例/, '命中的应是被搜的那条');
 		assert.ok(
 			!res.value.hits.some((it) => /资产负债表/.test(String(it.stem))),
 			'无关题不应出现在结果里'
@@ -559,7 +555,7 @@ test('banks.search：q 为空返回 EMPTY_QUERY', async () => {
 test('banks.search：id 为空返回 NO_BANK', async () => {
 	const h = await bootHost();
 	try {
-		const res = await h.rpc('banks.search', { q: '印刷经营' });
+		const res = await h.rpc('banks.search', { q: '示例经营' });
 		assert.equal(res.ok, false);
 		assert.equal(res.error.code, 'NO_BANK');
 	} finally {
@@ -571,7 +567,7 @@ test('banks.search：单字查询被拒绝并提示至少 2 个字', async () =>
 	const h = await bootHost();
 	try {
 		const bankId = await makeBankWithItems(h, [
-			'1. 根据《印刷业管理条例》的规定\n答案：A',
+			'1. 根据《示例条例》的规定\n答案：A',
 			'2. 另一道题的内容\n答案：B',
 		]);
 		// 单字「的」在旧实现里会命中全库
@@ -588,10 +584,10 @@ test('banks.search：OCR 噪声下仍能命中（不再卡 jaccard 0.6）', asyn
 	const h = await bootHost();
 	try {
 		const bankId = await makeBankWithItems(h, [
-			'1. 根据印刷业管理条例从事出版物印刷经营活动应当取得什么许可\n答案：A',
+			'1. 根据示例条例从事示例经营活动应当取得什么许可\n答案：A',
 		]);
 		// 查询措辞与题干不完全一致
-		const res = await h.rpc('banks.search', { id: bankId, q: '印刷业管理条例 出版物印刷经营' });
+		const res = await h.rpc('banks.search', { id: bankId, q: '示例条例 示例经营' });
 		assert.equal(res.ok, true, JSON.stringify(res.error));
 		assert.ok(res.value.hits.length > 0, '带噪声的查询也应命中');
 	} finally {
@@ -651,7 +647,7 @@ test('banks.misses：选项/题型/归属库要随聚合结果一起返回（补
 			MISS_FIXTURE(
 				bankId,
 				'带选项的缺口题',
-				[{ letter: 'A', text: '印刷经营许可证' }, { letter: 'B', text: '出版物经营许可证' }],
+				[{ letter: 'A', text: '甲类许可证' }, { letter: 'B', text: '乙类许可证' }],
 				'单选题'
 			)
 		);
@@ -815,22 +811,22 @@ test('F3：补题成功后该 miss 记录被剔除', async () => {
 test('F4：40 题都含关键词、目标题在第 35 位 → 仍应命中', async () => {
 	const h = await bootHost();
 	try {
-		// 34 条「只带印刷二字的长题干」垫在前面，第 35 位才是目标题
+		// 34 条「只带示例二字的长题干」垫在前面，第 35 位才是目标题
 		const stems = [];
 		for (let i = 0; i < 34; i++) {
-			stems.push(`${i + 1}. 关于印刷的一些不相关说明文字，内容很长用于稀释得分。\nA. 甲\nB. 乙\n答案：A`);
+			stems.push(`${i + 1}. 关于示例的一些不相关说明文字，内容很长用于稀释得分。\nA. 甲\nB. 乙\n答案：A`);
 		}
-		stems.push('35. 印刷\nA. 甲\nB. 乙\n答案：B'); // 目标：题干几乎就是查询词
+		stems.push('35. 示例\nA. 甲\nB. 乙\n答案：B'); // 目标：题干几乎就是查询词
 		const bankId = await makeBankWithItems(h, stems);
 
-		const res = await h.rpc('banks.search', { id: bankId, q: '印刷', limit: 30 });
+		const res = await h.rpc('banks.search', { id: bankId, q: '示例', limit: 30 });
 		assert.equal(res.ok, true, JSON.stringify(res.error));
 		const hitStems = res.value.hits.map((it) => String(it.stem).trim());
-		// 目标题的题干就是「35. 印刷」，归一化去题号后几乎等于查询词本身。
+		// 目标题的题干就是「35. 示例」，归一化去题号后几乎等于查询词本身。
 		// 用「包含 35. 且长度很短」锁定它，避免被前面 34 条长题干挤掉。
-		// 归一化会剥掉题号前缀，「35. 印刷」入库后 stem 可能只剩「印刷」。
+		// 归一化会剥掉题号前缀，「35. 示例」入库后 stem 可能只剩「示例」。
 		// 用「很短且含查询词」锁定目标题，这样对两种存法都成立。
-		const target = hitStems.find((t) => /印刷/.test(t) && t.replace(/[^一-龥]/g, '').length <= 4);
+		const target = hitStems.find((t) => /示例/.test(t) && t.replace(/[^一-龥]/g, '').length <= 4);
 		assert.ok(
 			target,
 			'目标题（题干几乎就是查询词）必须排在 30 条内，实际前 3 名：' + hitStems.slice(0, 3).map((t) => t.slice(0, 14)).join(' | ')
@@ -885,22 +881,22 @@ test('R1：所有参与库都已有该题（缺口集为空）→ 任何库都�
 test('R2：40 题都含关键词、目标题题干明显更长且在第 35 位 → 仍要命中且靠前', async () => {
 	const h = await bootHost();
 	try {
-		// 34 条长题干垫底（都含「印刷」），第 35 位是**明显长于查询词**的目标题。
-		// 这是 t19 复核用的原始场景：题干不是「印刷」两字，而是
-		// 「印刷质量不符合要求该如何处理」——若打分对短查询没有区分度，
+		// 34 条长题干垫底（都含「示例」），第 35 位是**明显长于查询词**的目标题。
+		// 这是 t19 复核用的原始场景：题干不是「示例」两字，而是
+		// 「示例事项不符合要求该如何处理」——若打分对短查询没有区分度，
 		// 40 条会全部同分，limit 截断后目标题直接消失。
-		const filler = '关于印刷的一些不相关说明文字内容很长用于稀释得分并制造噪声';
+		const filler = '关于示例的一些不相关说明文字内容很长用于稀释得分并制造噪声';
 		const stems = [];
 		for (let i = 0; i < 34; i++) {
 			stems.push(`${i + 1}. ${filler}\nA. 甲\nB. 乙\n答案：A`);
 		}
-		stems.push('35. 印刷质量不符合要求该如何处理\nA. 甲\nB. 乙\n答案：B');
+		stems.push('35. 示例事项不符合要求该如何处理\nA. 甲\nB. 乙\n答案：B');
 		const bankId = await makeBankWithItems(h, stems);
 
-		const res = await h.rpc('banks.search', { id: bankId, q: '印刷', limit: 30 });
+		const res = await h.rpc('banks.search', { id: bankId, q: '示例', limit: 30 });
 		assert.equal(res.ok, true, JSON.stringify(res.error));
 		const scores = res.value.scores || [];
-		const idx = res.value.hits.findIndex((it) => String(it.stem).includes('印刷质量不符合要求'));
+		const idx = res.value.hits.findIndex((it) => String(it.stem).includes('示例事项不符合要求'));
 		assert.ok(idx >= 0, '目标题必须出现在结果里（旧实现它会被 30 条截掉）');
 		assert.ok(idx < 10, `目标题应靠前，实际 index=${idx}`);
 		// 分数必须有梯度：短查询下若全是 0.85，排序就退化成库内顺序
@@ -916,13 +912,13 @@ test('R2：题干等于查询词时仍排第一', async () => {
 	const h = await bootHost();
 	try {
 		const bankId = await makeBankWithItems(h, [
-			'1. 印刷质量不符合要求该如何处理\nA. 甲\nB. 乙\n答案：A',
-			'2. 印刷\nA. 甲\nB. 乙\n答案：B',
-			'3. 关于印刷的一些不相关说明文字很长很长\nA. 甲\nB. 乙\n答案：A',
+			'1. 示例事项不符合要求该如何处理\nA. 甲\nB. 乙\n答案：A',
+			'2. 示例\nA. 甲\nB. 乙\n答案：B',
+			'3. 关于示例的一些不相关说明文字很长很长\nA. 甲\nB. 乙\n答案：A',
 		]);
-		const res = await h.rpc('banks.search', { id: bankId, q: '印刷' });
+		const res = await h.rpc('banks.search', { id: bankId, q: '示例' });
 		assert.equal(res.ok, true, JSON.stringify(res.error));
-		assert.match(String(res.value.hits[0].stem), /^2\. 印刷|^印刷$/, '完全匹配必须排第一');
+		assert.match(String(res.value.hits[0].stem), /^2\. 示例|^示例$/, '完全匹配必须排第一');
 	} finally {
 		h.cleanup();
 	}
@@ -1090,13 +1086,13 @@ test('R7②：短查询在长度递增的题干上必须保持可分辨的分数
 	const h = await bootHost();
 	try {
 		const stems = [
-			'1. 印刷\nA. 甲\nB. 乙\n答案：A',
-			'2. 印刷质量\nA. 甲\nB. 乙\n答案：A',
-			'3. 印刷质量不符合要求\nA. 甲\nB. 乙\n答案：A',
-			'4. 印刷质量不符合要求该如何处理\nA. 甲\nB. 乙\n答案：A',
+			'1. 示例\nA. 甲\nB. 乙\n答案：A',
+			'2. 示例质量\nA. 甲\nB. 乙\n答案：A',
+			'3. 示例质量不符合要求\nA. 甲\nB. 乙\n答案：A',
+			'4. 示例事项不符合要求该如何处理\nA. 甲\nB. 乙\n答案：A',
 		];
 		const bankId = await makeBankWithItems(h, stems);
-		const res = await h.rpc('banks.search', { id: bankId, q: '印刷' });
+		const res = await h.rpc('banks.search', { id: bankId, q: '示例' });
 		assert.equal(res.ok, true, JSON.stringify(res.error));
 		const scores = res.value.scores || [];
 		assert.equal(scores.length, 4, '四条都应命中');

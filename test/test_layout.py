@@ -20,10 +20,10 @@ def row(text, x, y, w=300, h=20):
 PAGE = [
     row("剩余时间 32:43", 900, 10, 160),
     row("第 4 题 / 共 72 题", 40, 60, 200),
-    row("4. 根据《印刷业管理条例》，下列说法正确的是", 40, 110, 600),
+    row("4. 根据《示例条例》，下列说法正确的是", 40, 110, 600),
     row("（单选题）", 40, 135, 100),
-    row("A. 印刷企业可以接受委托印刷", 60, 180),
-    row("B. 出版物印刷无需许可", 60, 215),
+    row("A. 示例单位可以接受委托示例", 60, 180),
+    row("B. 示例类别无需许可", 60, 215),
     row("C. 可以随意复制", 60, 250),
     row("D. 以上都不对", 60, 285),
     row("上一题", 300, 400, 60),
@@ -112,10 +112,10 @@ class LayoutTest(unittest.TestCase):
 class LowercaseGluedLetter(unittest.TestCase):
     def test_lowercase_c_glued_to_text(self):
         rows = [
-            {"text": "A印刷经营许可证", "x": 74, "y": 467, "w": 197, "h": 22},
-            {"text": "B出版物经营许可证", "x": 75, "y": 554, "w": 218, "h": 22},
-            {"text": "c特种行业许可证", "x": 74, "y": 641, "w": 196, "h": 22},
-            {"text": "D营业执照即可", "x": 75, "y": 728, "w": 172, "h": 22},
+            {"text": "A甲类许可证", "x": 74, "y": 467, "w": 197, "h": 22},
+            {"text": "B乙类许可证", "x": 75, "y": 554, "w": 218, "h": 22},
+            {"text": "c丙类许可证", "x": 74, "y": 641, "w": 196, "h": 22},
+            {"text": "D丁类证明即可", "x": 75, "y": 728, "w": 172, "h": 22},
         ]
         z = [z for z in layout.detect(rows)["zones"] if z["role"] == "options"][0]
         self.assertLessEqual(z["y"], 467)
@@ -131,7 +131,7 @@ def _row(text, x, y, w=300, h=20):
     return {"text": text, "x": x, "y": y, "w": w, "h": h}
 
 
-def _glued_page(stem_line, glue_line, opt_texts=("准印证", "法定代表人身份证明", "著作权授权证明", "空")):
+def _glued_page(stem_line, glue_line, opt_texts=("凭证甲", "证明乙", "证明丙", "空")):
     """构造「题干 + 粘连行 + 四个选项」的 OCR 行序列。"""
     rows = [
         _row("剩余时间 32:43", 900, 10, 160),
@@ -148,8 +148,8 @@ class StemSentenceEnd(unittest.TestCase):
 
     def test_split(self):
         self.assertEqual(
-            _parser_vendor.split_stem_at_sentence_end(["下列哪项正确？", "营业执照"]),
-            ("下列哪项正确？", "营业执照"),
+            _parser_vendor.split_stem_at_sentence_end(["下列哪项正确？", "丁类证明"]),
+            ("下列哪项正确？", "丁类证明"),
         )
 
     def test_no_split_when_tail_missing(self):
@@ -177,8 +177,8 @@ class StemSentenceEnd(unittest.TestCase):
         # 题干内部另有句号时，必须取最后一处结束点，
         # 否则会把后半句题干误当粘连文本切掉
         self.assertEqual(
-            _parser_vendor.split_stem_at_sentence_end(["根据规定。下列哪项？", "营业执照"]),
-            ("根据规定。下列哪项？", "营业执照"),
+            _parser_vendor.split_stem_at_sentence_end(["根据规定。下列哪项？", "丁类证明"]),
+            ("根据规定。下列哪项？", "丁类证明"),
         )
 
     def test_all_punct_kinds(self):
@@ -239,23 +239,23 @@ class StemGlueRemoved(unittest.TestCase):
     """parse() 端到端：题干末尾粘连被切出，且题不被跳过。"""
 
     def test_glue_tail_cut_from_stem(self):
-        rows = _glued_page("9. 下列哪一项是开办印刷企业的前置条件？", "营业执照")
+        rows = _glued_page("9. 下列哪一项是开办示例单位的前置条件？", "丁类证明")
         res = _parser_vendor.parse(rows)
 
-        self.assertEqual(res["stem"], "9. 下列哪一项是开办印刷企业的前置条件？")
-        self.assertNotIn("营业执照", res["stem"], "粘连内容不得留在题干里")
+        self.assertEqual(res["stem"], "9. 下列哪一项是开办示例单位的前置条件？")
+        self.assertNotIn("丁类证明", res["stem"], "粘连内容不得留在题干里")
         # 切出的部分必须保留，不能丢弃
-        self.assertEqual(res.get("_stem_tail"), "营业执照", "切出的文本必须保留可供追查")
+        self.assertEqual(res.get("_stem_tail"), "丁类证明", "切出的文本必须保留可供追查")
 
     def test_glue_tail_ending_with_period_cut(self):
         # 粘连行自己以句号收尾：题干结尾在前一行，仍必须切。
         # 这是既有用例的盲区 —— 它们的粘连行都不带句号。
         for period in ("。", "."):
-            glue = "营业执照%s" % period
-            rows = _glued_page("9. 下列哪一项是开办印刷企业的前置条件？", glue)
+            glue = "丁类证明%s" % period
+            rows = _glued_page("9. 下列哪一项是开办示例单位的前置条件？", glue)
             res = _parser_vendor.parse(rows)
-            self.assertNotIn("营业执照", res["stem"], "粘连行带句号时也必须切（%s）" % period)
-            self.assertEqual(res["stem"], "9. 下列哪一项是开办印刷企业的前置条件？")
+            self.assertNotIn("丁类证明", res["stem"], "粘连行带句号时也必须切（%s）" % period)
+            self.assertEqual(res["stem"], "9. 下列哪一项是开办示例单位的前置条件？")
             self.assertEqual(res.get("_stem_tail"), glue)
 
     def test_colon_lead_in_e2e(self):
@@ -264,8 +264,8 @@ class StemGlueRemoved(unittest.TestCase):
             _row(_CD_REAL, 900, 10, 160),
             _row("9. 根据以下材料：", 40, 110, 600),
             _row("下列哪一项说法是正确的？", 40, 140, 600),
-            _row("A. 准印证", 60, 180),
-            _row("B. 身份证明", 60, 215),
+            _row("A. 凭证甲", 60, 180),
+            _row("B. 证明乙", 60, 215),
             _row("C. 授权证明", 60, 250),
             _row("D. 空", 60, 285),
         ]
@@ -278,32 +278,32 @@ class StemGlueRemoved(unittest.TestCase):
         # 这是"tail 自带问号就不切"那条闸门的真实路径验证。
         rows = [
             _row(_CD_REAL, 900, 10, 160),
-            _row("9. 根据《印刷业管理条例》的规定。", 40, 110, 600),
+            _row("9. 根据《示例条例》的规定。", 40, 110, 600),
             _row("下列哪一项说法是正确的？", 40, 140, 600),
-            _row("A. 准印证", 60, 180),
-            _row("B. 身份证明", 60, 215),
+            _row("A. 凭证甲", 60, 180),
+            _row("B. 证明乙", 60, 215),
             _row("C. 授权证明", 60, 250),
             _row("D. 空", 60, 285),
         ]
         res = _parser_vendor.parse(rows)
         self.assertIn("下列哪一项说法是正确的？", res["stem"], "跨行长题干的后半句不得被切走")
-        self.assertIn("根据《印刷业管理条例》的规定。", res["stem"], "前半句也必须留在题干里")
+        self.assertIn("根据《示例条例》的规定。", res["stem"], "前半句也必须留在题干里")
         self.assertNotIn("_stem_tail", res, "整段都是题干，不应产生 tail")
 
     def test_options_unaffected(self):
-        rows = _glued_page("9. 下列哪一项是前置条件？", "营业执照")
+        rows = _glued_page("9. 下列哪一项是前置条件？", "丁类证明")
         res = _parser_vendor.parse(rows)
         self.assertEqual(
             [(o["letter"], o["text"]) for o in res["opts"]],
-            [("A", "准印证"), ("B", "法定代表人身份证明"), ("C", "著作权授权证明"), ("D", "空")],
+            [("A", "凭证甲"), ("B", "证明乙"), ("C", "证明丙"), ("D", "空")],
         )
 
     def test_no_question_dropped(self):
         # 断句只改 stem 文本，不改变题目结构：选项数量、字母连续性与断句前一致
-        rows_glued = _glued_page("9. 下列哪一项是前置条件？", "营业执照")
+        rows_glued = _glued_page("9. 下列哪一项是前置条件？", "丁类证明")
         rows_clean = _glued_page("9. 下列哪一项是前置条件？", "", ("a", "b", "c", "d"))
         # 用同一批选项正文，只保留题干行，作为"无粘连"的对照组
-        rows_clean = [r for r in rows_glued if r["text"] != "营业执照"]
+        rows_clean = [r for r in rows_glued if r["text"] != "丁类证明"]
         a = _parser_vendor.parse(rows_glued)
         b = _parser_vendor.parse(rows_clean)
         self.assertEqual(len(a["opts"]), len(b["opts"]), "断句前后选项数必须相同")
@@ -319,10 +319,10 @@ class StemGlueRemoved(unittest.TestCase):
         # 长题干自然跨行、末行不以标点收尾 → 整段保留
         rows = [
             _row("剩余时间 32:43", 900, 10, 160),
-            _row("9. 根据《印刷业管理条例》的规定，下列关于印刷企业", 40, 110, 600),
+            _row("9. 根据《示例条例》的规定，下列关于示例单位", 40, 110, 600),
             _row("经营活动的说法中，正确的是", 40, 140, 600),
-            _row("A. 准印证", 60, 180),
-            _row("B. 身份证明", 60, 215),
+            _row("A. 凭证甲", 60, 180),
+            _row("B. 证明乙", 60, 215),
             _row("C. 授权证明", 60, 250),
             _row("D. 空", 60, 285),
         ]
@@ -350,11 +350,11 @@ class StemGlueRemoved(unittest.TestCase):
         rows = [
             _row("剩余时间 32:43", 900, 10, 160),
             _row("9. 下列哪一项是前置条件？", 40, 110, 600),
-            _row("营业执照", 40, 140, 200),
+            _row("丁类证明", 40, 140, 200),
         ]
         res = _parser_vendor.parse(rows)
         self.assertEqual(res["stem"], "9. 下列哪一项是前置条件？")
-        self.assertEqual(res.get("_stem_tail"), "营业执照")
+        self.assertEqual(res.get("_stem_tail"), "丁类证明")
         self.assertEqual(res["opts"], [])
 
 
@@ -370,7 +370,7 @@ _CD_REAL = "剩余时间 44:58"
 _CD_ALT = "倒计时 32:43"
 
 
-def _glued_page_v3(stem_line, glue_line, opt_texts=("准印证", "法定代表人身份证明", "著作权授权证明", "空")):
+def _glued_page_v3(stem_line, glue_line, opt_texts=("凭证甲", "证明乙", "证明丙", "空")):
     rows = [
         _row(_CD_REAL, 900, 10, 160),
         _row(stem_line, 40, 110, 600),
@@ -385,15 +385,15 @@ class StemGlueRemovedV3(unittest.TestCase):
     """parser_v3（rapid 路径）与 v2 行为一致。"""
 
     def test_glue_tail_cut_from_stem(self):
-        rows = _glued_page_v3("9. 下列哪一项是开办印刷企业的前置条件？", "营业执照")
+        rows = _glued_page_v3("9. 下列哪一项是开办示例单位的前置条件？", "丁类证明")
         res = _parser_v3.parse(rows)
-        self.assertNotIn("营业执照", res["stem"], "rapid 路径的粘连内容也不得留在题干里")
-        self.assertEqual(res["stem"], "9. 下列哪一项是开办印刷企业的前置条件？")
-        self.assertEqual(res.get("_stem_tail"), "营业执照", "切出的文本必须保留")
+        self.assertNotIn("丁类证明", res["stem"], "rapid 路径的粘连内容也不得留在题干里")
+        self.assertEqual(res["stem"], "9. 下列哪一项是开办示例单位的前置条件？")
+        self.assertEqual(res.get("_stem_tail"), "丁类证明", "切出的文本必须保留")
 
     def test_equivalent_to_v2(self):
         # 同一构造输入必须得到同一结果：stem / opts / _stem_tail 三者都比
-        rows = _glued_page_v3("9. 下列哪一项是开办印刷企业的前置条件？", "营业执照")
+        rows = _glued_page_v3("9. 下列哪一项是开办示例单位的前置条件？", "丁类证明")
         a = _parser_vendor.parse(rows)
         b = _parser_v3.parse(rows)
         self.assertEqual(a["stem"], b["stem"], "两条路径的题干必须一致")
@@ -417,17 +417,17 @@ class StemGlueRemovedV3(unittest.TestCase):
         rows = [
             _row(_CD_REAL, 900, 10, 160),
             _row("9. 下列哪一项是前置条件？", 40, 110, 600),
-            _row("营业执照", 40, 140, 200),
+            _row("丁类证明", 40, 140, 200),
         ]
         res = _parser_v3.parse(rows)
         self.assertEqual(res["stem"], "9. 下列哪一项是前置条件？")
-        self.assertEqual(res.get("_stem_tail"), "营业执照")
+        self.assertEqual(res.get("_stem_tail"), "丁类证明")
         self.assertEqual(res["opts"], [])
 
     def test_no_question_dropped(self):
         # 断句只改 stem 文本，不改变题目结构
-        rows_glued = _glued_page_v3("9. 下列哪一项是前置条件？", "营业执照")
-        rows_clean = [r for r in rows_glued if r["text"] != "营业执照"]
+        rows_glued = _glued_page_v3("9. 下列哪一项是前置条件？", "丁类证明")
+        rows_clean = [r for r in rows_glued if r["text"] != "丁类证明"]
         a = _parser_v3.parse(rows_glued)
         b = _parser_v3.parse(rows_clean)
         self.assertEqual(len(a["opts"]), len(b["opts"]), "断句前后选项数必须相同")
@@ -443,10 +443,10 @@ class StemGlueRemovedV3(unittest.TestCase):
     def test_no_false_cut_on_natural_wrap(self):
         rows = [
             _row(_CD_REAL, 900, 10, 160),
-            _row("9. 根据《印刷业管理条例》的规定，下列关于印刷企业", 40, 110, 600),
+            _row("9. 根据《示例条例》的规定，下列关于示例单位", 40, 110, 600),
             _row("经营活动的说法中，正确的是", 40, 140, 600),
-            _row("A. 准印证", 60, 180),
-            _row("B. 身份证明", 60, 215),
+            _row("A. 凭证甲", 60, 180),
+            _row("B. 证明乙", 60, 215),
             _row("C. 授权证明", 60, 250),
             _row("D. 空", 60, 285),
         ]
@@ -497,10 +497,10 @@ class CountdownFilterV3(unittest.TestCase):
     def _page(self, cd_text):
         return [
             _row(cd_text, 900, 10, 160),
-            _row("9. 下列哪一项是开办印刷企业的前置条件？", 40, 110, 600),
-            _row("A. 准印证", 60, 180),
-            _row("B. 法定代表人身份证明", 60, 215),
-            _row("C. 著作权授权证明", 60, 250),
+            _row("9. 下列哪一项是开办示例单位的前置条件？", 40, 110, 600),
+            _row("A. 凭证甲", 60, 180),
+            _row("B. 证明乙", 60, 215),
+            _row("C. 证明丙", 60, 250),
             _row("D. 空", 60, 285),
         ]
 
@@ -509,7 +509,7 @@ class CountdownFilterV3(unittest.TestCase):
         res = _parser_v3.parse(self._page(_CD_REAL))
         self.assertNotIn("剩余时间", res["stem"], "计时条文案不得进题干")
         self.assertNotIn("44:58", res["stem"], "计时条的秒数不得进题干")
-        self.assertEqual(res["stem"], "9. 下列哪一项是开办印刷企业的前置条件？")
+        self.assertEqual(res["stem"], "9. 下列哪一项是开办示例单位的前置条件？")
 
     def test_equivalent_to_v2_on_real_text(self):
         rows = self._page(_CD_REAL)
@@ -581,20 +581,20 @@ class StemTailLogged(unittest.TestCase):
         rows = [
             _row(_CD_REAL, 900, 10, 160),
             _row("9. 下列哪一项是前置条件？", 40, 110, 600),
-            _row("营业执照", 40, 140, 200),
-            _row("A. 准印证", 60, 180),
-            _row("B. 身份证明", 60, 215),
+            _row("丁类证明", 40, 140, 200),
+            _row("A. 凭证甲", 60, 180),
+            _row("B. 证明乙", 60, 215),
             _row("C. 授权证明", 60, 250),
             _row("D. 空", 60, 285),
         ]
         parsed = rows_to_parsed(rows, 0, 0, "windows")
         self.assertTrue(
-            any("粘连" in m and "营业执照" in m for m in self.logs),
+            any("粘连" in m and "丁类证明" in m for m in self.logs),
             "切出的粘连文本必须写进日志，实际：%r" % (self.logs,),
         )
         # parsed 原样返回：stem / opts / _stem_tail 都不受日志影响
         self.assertEqual(parsed["stem"], "9. 下列哪一项是前置条件？")
-        self.assertEqual(parsed.get("_stem_tail"), "营业执照")
+        self.assertEqual(parsed.get("_stem_tail"), "丁类证明")
         self.assertEqual([o["letter"] for o in parsed["opts"]], ["A", "B", "C", "D"])
 
     def test_no_tail_no_log(self):
@@ -602,8 +602,8 @@ class StemTailLogged(unittest.TestCase):
         rows = [
             _row(_CD_REAL, 900, 10, 160),
             _row("9. 下列哪一项是前置条件？", 40, 110, 600),
-            _row("A. 准印证", 60, 180),
-            _row("B. 身份证明", 60, 215),
+            _row("A. 凭证甲", 60, 180),
+            _row("B. 证明乙", 60, 215),
             _row("C. 授权证明", 60, 250),
             _row("D. 空", 60, 285),
         ]
@@ -617,13 +617,13 @@ class StemTailLogged(unittest.TestCase):
     def test_tail_truncated(self):
         # tail 很长时日志必须截断，避免刷屏
         rows_to_parsed = self._load_rows_to_parsed()
-        long_tail = "营业执照" * 30
+        long_tail = "丁类证明" * 30
         rows = [
             _row(_CD_REAL, 900, 10, 160),
             _row("9. 下列哪一项是前置条件？", 40, 110, 600),
             _row(long_tail, 40, 140, 200),
-            _row("A. 准印证", 60, 180),
-            _row("B. 身份证明", 60, 215),
+            _row("A. 凭证甲", 60, 180),
+            _row("B. 证明乙", 60, 215),
             _row("C. 授权证明", 60, 250),
             _row("D. 空", 60, 285),
         ]
@@ -834,9 +834,9 @@ class NavDetection(unittest.TestCase):
     def _base(self):
         # 最小可用页面：有选项块，detect 才会继续往下判 nav
         return [
-            _row("1. 根据《印刷业管理条例》，下列说法正确的是：", 40, 80, 600),
-            _row("A. 印刷经营许可证", 40, 130, 400),
-            _row("B. 出版物经营许可证", 40, 165, 400),
+            _row("1. 根据《示例条例》，下列说法正确的是：", 40, 80, 600),
+            _row("A. 甲类许可证", 40, 130, 400),
+            _row("B. 乙类许可证", 40, 165, 400),
         ]
 
     def test_next_plain(self):
@@ -869,7 +869,7 @@ class NavDetection(unittest.TestCase):
         它们不是按钮，框了会点到错误位置。
         """
         roles = self._roles(self._base() + [
-            _row("下一题答案应该选 A，因为印刷经营需要许可证", 40, 300, 700),
+            _row("下一题答案应该选 A，因为示例经营需要许可证", 40, 300, 700),
         ])
         self.assertNotIn("next", roles)
 
@@ -925,7 +925,7 @@ class TimerDetection(unittest.TestCase):
 # 单选圆圈被读成字母 O；题干与真选项之间夹着「所属部门 A/B/C」干扰控件组。
 STRUCT_FILTER_ROWS = [
     row("单选题", 620, 360, 54, 18),
-    row("1·根据《劳动合同法》，用人单位与劳动者订立劳动合同，应当以下列哪种方式为准？", 608, 416, 900, 24),
+    row("1·根据《示例规则》，甲与乙订立示例协议，应当以下列哪种方式为准？", 608, 416, 900, 24),
     row("所属部门（请选择）", 628, 494, 163, 21),
     row("OA·研发部OB·市场部", 636, 537, 258, 22),
     row("OC·财务部", 928, 538, 112, 20),

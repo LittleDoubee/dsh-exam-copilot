@@ -147,9 +147,9 @@ test('buildOverlayState：snapshot 为 null（刚启动）也要给出可渲染�
 });
 
 test('buildOverlayState：绝不把题干原文带进悬浮窗（屏幕可能被共享/录制）', () => {
-	const v = buildOverlayState(snap({ current: { prog: [1, 12], stem: '根据《印刷业管理条例》…' } }));
+	const v = buildOverlayState(snap({ current: { prog: [1, 12], stem: '根据《示例条例》…' } }));
 	const blob = JSON.stringify(v);
-	assert.ok(!blob.includes('印刷业管理条例'), `悬浮窗状态里出现了题干原文: ${blob}`);
+	assert.ok(!blob.includes('示例条例'), `悬浮窗状态里出现了题干原文: ${blob}`);
 });
 
 /* ── 排除区：防止倒计时污染题干 ───────────────────────────
@@ -170,14 +170,14 @@ test('排除区：倒计时行必须被剔掉，题目行保留', () => {
 	const rows = [
 		{ text: '模拟考试系统', x: 55, y: 37, w: 137, h: 30 },
 		{ text: '剩余时间00:00', x: 1250, y: 35, w: 182, h: 30 },
-		{ text: '1. 根据《印刷业管理条例》', x: 69, y: 199, w: 930, h: 27 },
+		{ text: '1. 根据《示例条例》', x: 69, y: 199, w: 930, h: 27 },
 		{ text: 'A', x: 88, y: 286, w: 27, h: 26 },
 	];
 	// timer 区是**屏幕绝对坐标**（来自 profile）
 	const timer = [1784, 228, 197, 53];
 	const kept = dropRows(rows, [timer], 537, 201);
 	const texts = kept.map((r) => r.text);
-	assert.ok(texts.includes('1. 根据《印刷业管理条例》'));
+	assert.ok(texts.includes('1. 根据《示例条例》'));
 	assert.ok(!texts.some((t) => t.includes('剩余时间')), `倒计时没被剔掉: ${texts.join('|')}`);
 });
 

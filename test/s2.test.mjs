@@ -193,7 +193,7 @@ test('checkQuestionComplete: _letter_gap 必须拦（OCR 漏行被静默吞掉�
 		qtype: '', // 关键：题型标签也没读到，无法用 minOpts 兜住
 		stem: '下图所示流程图中，缺失的环节应当是：',
 		opts: [
-			{ letter: 'A', text: '承印登记' },
+			{ letter: 'A', text: '现场登记' },
 			{ letter: 'B', text: '排版十D市场推广' },
 		],
 		_letter_gap: ['D'],
@@ -259,7 +259,7 @@ test('checkQuestionComplete: 题干末尾连接词说明没说完', () => {
 
 	const r2 = checkQuestionComplete({
 		qtype: '单选题',
-		stem: '印刷企业应当建立的制度包括',
+		stem: '示例单位应当建立的制度包括',
 		opts: [
 			{ letter: 'A', text: '甲' },
 			{ letter: 'B', text: '乙' },

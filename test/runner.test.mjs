@@ -326,10 +326,10 @@ test('Runner: 文本答案不会被当成选项字母去点（旧实现静默全
 	const runner = new Runner({ engine: fakeEngine({}).engine, solver: null, profile: makeProfile() });
 	const q = {
 		qtype: '简答题',
-		stem: '我国的中央银行是____',
+		stem: '某类机构是____',
 		opts: [],
 	};
-	const nav = runner._decide(q, '中国人民银行');
+	const nav = runner._decide(q, '示例机构');
 	// 不应该产生任何 click_point（没有选项可点）
 	assert.ok(
 		!nav.some((a) => a.action === 'click_point'),
@@ -339,7 +339,7 @@ test('Runner: 文本答案不会被当成选项字母去点（旧实现静默全
 
 test('Runner: 数字答案同样不会被拆成字母点击', () => {
 	const runner = new Runner({ engine: fakeEngine({}).engine, solver: null, profile: makeProfile() });
-	const q = { qtype: '填空题', stem: '百元券宽度多少毫米', opts: [] };
+	const q = { qtype: '填空题', stem: '样例宽度多少毫米', opts: [] };
 	const acts = runner._decide(q, '77');
 	assert.ok(!acts.some((a) => a.action === 'click_point'), '数字答案不该产生选项点击');
 });
@@ -2041,9 +2041,9 @@ test('Runner: OCR 正常时不调用 domReader（不能每题都连浏览器）'
 	});
 	// 一个完整、正常的题目
 	const q = {
-		stem: '人民币的货币符号是什么？',
+		stem: '示例编号的代号是什么？',
 		opts: [
-			{ letter: 'A', text: '人民币符号是¥' },
+			{ letter: 'A', text: '示例对象符号是¥' },
 			{ letter: 'B', text: '美元符号是$' },
 			{ letter: 'C', text: '欧元符号是€' },
 			{ letter: 'D', text: '英镑符号是£' },
@@ -2065,7 +2065,7 @@ test('Runner: OCR 结果可疑时调用 domReader 并合并', async () => {
 		domReader: async () => {
 			domCalled++;
 			return {
-				stem: '人民币的货币符号是什么？（DOM 真实文本）',
+				stem: '示例编号的代号是什么？（DOM 真实文本）',
 				options: [
 					{ letter: 'A', text: '¥' },
 					{ letter: 'B', text: '$' },
@@ -2074,7 +2074,7 @@ test('Runner: OCR 结果可疑时调用 domReader 并合并', async () => {
 		},
 	});
 	const bad = {
-		stem: '人民币的货币符叨是（', // 有误识 + 不完整
+		stem: '示例对象的货币符叨是（', // 有误识 + 不完整
 		opts: [],
 		_complete: false,
 	};
@@ -2136,9 +2136,9 @@ test('Runner: channel=web + domAssist=true 时强制纠正（即使 OCR 看着�
 		},
 	});
 	const good = {
-		stem: '人民币的货币符号是什么？',
+		stem: '示例编号的代号是什么？',
 		opts: [
-			{ letter: 'A', text: '人民币符号是¥' },
+			{ letter: 'A', text: '示例对象符号是¥' },
 			{ letter: 'B', text: '美元符号是$' },
 		],
 		_complete: true,
@@ -2346,7 +2346,7 @@ function b13Raw() {
 			{
 				visible: true,
 				rect: { x: 100, y: 200, w: 600, h: 24 },
-				stem: '7、关于劳动合同中部门调岗的说法，下列哪一项是正确的？',
+				stem: '7、关于示例协议中条款调整的说法，下列哪一项是正确的？',
 				items: ['A', 'B', 'C', 'D'].map((l, i) => ({
 					text: `${l}. 第${i + 1}个说法`,
 					visible: true,
