@@ -9,12 +9,17 @@ import test from 'node:test';
 import {
 	buildOverlayState,
 	buildTutorOverlayState,
+	buildTutorSessionView,
+	MODEL_CAVEAT,
+	TUTOR_HINT_LABELS,
+	TUTOR_BUSY_TEXT,
 	formatClock,
 	timerLevel,
 	answerSourceLabel,
 	PAUSE_TEXT,
 	TIMER_WARN_SECONDS,
 	TIMER_DANGER_SECONDS,
+	TUTOR_VISIBLE_OPTIONS,
 } from '../lib/core/overlay-view.js';
 
 /* ── 时间格式化 ─────────────────────────────────────────── */
@@ -237,7 +242,7 @@ test('buildTutorOverlayState：done=true 时 run=done，供悬浮窗渲染收尾
 test('buildTutorOverlayState：判分结果透传 correct / correctAnswer；未判分时为 null', () => {
 	const graded = buildTutorOverlayState({ stem: '题' }, { selected: 'B', graded: { correct: false, expected: 'A' } });
 	assert.equal(graded.selected, 'B');
-	assert.deepEqual(graded.graded, { correct: false, correctAnswer: 'A', note: '' });
+	assert.deepEqual(graded.graded, { correct: false, correctAnswer: 'A', judgedBy: '', label: '', note: '' });
 	const ungraded = buildTutorOverlayState({ stem: '题' }, {});
 	assert.equal(ungraded.graded, null);
 });
@@ -262,3 +267,215 @@ test('buildTutorOverlayState：hintText 与 explanation 可以同时存在（分
 	assert.equal(st.explanation, '正确答案是 A，因为……');
 });
 
+/* ── 统一会话视图：提示累积 / 忙碌文案 / 同源一致 ─────────────── */
+
+test('buildTutorSessionView：hints 按 level 升序并带 label，模型来源追加免责说明、题库不加', () => {
+	const v = buildTutorSessionView({
+		question: { qtype: '单选题', stem: '题', options: [] },
+		hints: [
+			{ level: 3, text: '分步讲', from: 'model' },
+			{ level: 1, text: '思路', from: 'model' },
+			{ level: 2, text: '线索', from: 'bank' },
+		],
+	});
+	assert.deepEqual(v.hints.map((h) => h.level), [1, 2, 3]);
+	assert.equal(v.hints[0].label, TUTOR_HINT_LABELS[1]);
+	assert.equal(v.hints[1].label, TUTOR_HINT_LABELS[2]);
+	assert.equal(v.hints[2].label, TUTOR_HINT_LABELS[3]);
+	assert.equal(v.hints[0].text, `思路\n${MODEL_CAVEAT}`);
+	assert.equal(v.hints[1].text, '线索', '题库来源提示不追加免责说明');
+	assert.equal(v.hints[2].text, `分步讲\n${MODEL_CAVEAT}`);
+	assert.equal(v.hints[0].from, 'model');
+	assert.equal(v.hintText, v.hints[2].text, '兼容字段 hintText 取最近一条 1~3 级提示');
+});
+
+test('buildTutorSessionView：hints 同 level 后者替换前者，第 4 级不混进 hints', () => {
+	const v = buildTutorSessionView({
+		question: { stem: '题' },
+		hints: [
+			{ level: 1, text: '旧1', from: 'bank' },
+			{ level: 2, text: '二', from: 'bank' },
+			{ level: 1, text: '新1', from: 'bank' },
+			{ level: 4, text: '解析不该进 hints', from: 'bank' },
+		],
+	});
+	assert.deepEqual(v.hints.map((h) => h.level), [1, 2]);
+	assert.equal(v.hints[0].text, '新1');
+});
+
+test('buildTutorSessionView：hintPanel 按「label：text」拼接，解析附在最后，段间空行', () => {
+	const v = buildTutorSessionView({
+		question: { stem: '题' },
+		hints: [
+			{ level: 1, text: '思路', from: 'bank' },
+			{ level: 2, text: '线索', from: 'bank' },
+		],
+		explanation: '完整解析',
+		explainFrom: 'bank',
+	});
+	assert.equal(
+		v.hintPanel,
+		`${TUTOR_HINT_LABELS[1]}：思路\n\n${TUTOR_HINT_LABELS[2]}：线索\n\n${TUTOR_HINT_LABELS[4]}：完整解析`
+	);
+	assert.equal(buildTutorSessionView({ question: { stem: '题' } }).hintPanel, '');
+});
+
+test('buildTutorSessionView：busy 映射 busyText，空闲/未知动作不显示忙碌文案', () => {
+	assert.equal(TUTOR_BUSY_TEXT.grade, '正在判分…');
+	assert.equal(TUTOR_BUSY_TEXT.hint, '正在生成提示…');
+	assert.equal(TUTOR_BUSY_TEXT.explain, '正在获取解析…');
+	assert.equal(TUTOR_BUSY_TEXT.next, '正在读取下一题…');
+	for (const busy of ['grade', 'hint', 'explain', 'next']) {
+		const v = buildTutorSessionView({ question: { stem: '题' }, busy });
+		assert.equal(v.busy, busy);
+		assert.equal(v.busyText, TUTOR_BUSY_TEXT[busy]);
+	}
+	const idle = buildTutorSessionView({ question: { stem: '题' }, busy: '' });
+	assert.equal(idle.busy, '');
+	assert.equal(idle.busyText, '');
+	const unknown = buildTutorSessionView({ question: { stem: '题' }, busy: 'weird' });
+	assert.equal(unknown.busy, '');
+	assert.equal(unknown.busyText, '');
+});
+
+test('buildTutorSessionView 与 buildTutorOverlayState 输出同源一致', () => {
+	const q = { qtype: '单选题', stem: '题', options: [{ letter: 'A', text: '甲' }] };
+	const extra = {
+		source: '网页',
+		prog: [1, 2],
+		selected: 'A',
+		graded: { correct: false, expected: 'B', source: 'model' },
+		hintText: '提示',
+		hintFrom: 'model',
+		explanation: '解析',
+		explainFrom: 'bank',
+		note: '状态',
+	};
+	const legacy = buildTutorOverlayState(q, extra);
+	const view = buildTutorSessionView({ ...extra, question: q });
+	assert.deepEqual(view, legacy);
+	assert.equal(typeof view.busy, 'string');
+	assert.ok(Array.isArray(view.hints));
+});
+
+test('buildTutorSessionView：explanation 模型来源追加免责说明，题库原文不改，并写入 hintPanel', () => {
+	const model = buildTutorSessionView({ question: { stem: '题' }, explanation: '解析', explainFrom: 'model' });
+	assert.equal(model.explanation, `解析\n${MODEL_CAVEAT}`);
+	assert.ok(model.hintPanel.endsWith(`${TUTOR_HINT_LABELS[4]}：解析\n${MODEL_CAVEAT}`));
+	const bank = buildTutorSessionView({ question: { stem: '题' }, explanation: '解析', explainFrom: 'bank' });
+	assert.equal(bank.explanation, '解析');
+});
+
+test('buildTutorSessionView：question.options 非数组时不抛错并返回空数组', () => {
+	for (const bad of ['AB', { letter: 'A', text: '甲' }, 123, null]) {
+		const v = buildTutorSessionView({ question: { stem: '题', options: bad } });
+		assert.deepEqual(v.options, []);
+	}
+	const mixed = buildTutorSessionView({ question: { stem: '题', options: [null, 'x', { letter: 'A', text: '甲' }] } });
+	assert.deepEqual(mixed.options, [{ letter: 'A', text: '甲' }], '非对象选项条目被忽略，只保留合法选项');
+});
+
+test('buildTutorSessionView：hints 只接受整数 1/2/3，忽略非整数与越界级别', () => {
+	const v = buildTutorSessionView({
+		question: { stem: '题' },
+		hints: [
+			{ level: '1', text: '字符串1', from: 'bank' },
+			{ level: 1.5, text: '小数', from: 'bank' },
+			{ level: 0, text: '零', from: 'bank' },
+			{ level: 4, text: '四', from: 'bank' },
+			{ level: 'x', text: '字母', from: 'bank' },
+			{ level: NaN, text: 'NaN', from: 'bank' },
+			{ level: 2, text: '整数2', from: 'bank' },
+			{ level: 3, text: '整数3', from: 'bank' },
+		],
+	});
+	assert.deepEqual(v.hints.map((h) => h.level), [1, 2, 3]);
+	assert.deepEqual(v.hints.map((h) => h.text), ['字符串1', '整数2', '整数3']);
+});
+
+/* ── 题型分流与视图字段 ─────────────────────────────────────── */
+
+test('buildTutorSessionView：answerMode 四型与 choices 对应', () => {
+	const single = buildTutorSessionView({
+		question: { qtype: '单选题', stem: 's', options: [{ letter: 'A', text: '甲' }, { letter: 'B', text: '乙' }] },
+	});
+	assert.equal(single.answerMode, 'single');
+	assert.deepEqual(single.choices, [
+		{ value: 'A', label: 'A', text: '甲' },
+		{ value: 'B', label: 'B', text: '乙' },
+	]);
+	const multi = buildTutorSessionView({
+		question: { qtype: '多选题', stem: 'm', options: [{ letter: 'A', text: '甲' }, { letter: 'B', text: '乙' }] },
+	});
+	assert.equal(multi.answerMode, 'multi');
+	assert.deepEqual(multi.choices.map((c) => c.value), ['A', 'B']);
+	const judge = buildTutorSessionView({ question: { qtype: '判断题', stem: 'j', options: [] } });
+	assert.equal(judge.answerMode, 'judge');
+	assert.deepEqual(judge.choices, [
+		{ value: '对', label: '对', text: '' },
+		{ value: '错', label: '错', text: '' },
+	]);
+	const text = buildTutorSessionView({ question: { qtype: '填空题', stem: 't', options: [] } });
+	assert.equal(text.answerMode, 'text');
+	assert.deepEqual(text.choices, []);
+	const idle = buildTutorSessionView({});
+	assert.equal(idle.answerMode, '');
+	assert.deepEqual(idle.choices, []);
+});
+
+test('buildTutorSessionView：判断题 choices 恒为对/错，不依赖页面是否带 A/B 选项', () => {
+	const withOptions = buildTutorSessionView({
+		question: { qtype: '判断题', stem: 'j', options: [{ letter: 'A', text: '对' }, { letter: 'B', text: '错' }] },
+	});
+	assert.deepEqual(withOptions.choices.map((c) => c.value), ['对', '错']);
+	const noOptions = buildTutorSessionView({ question: { qtype: '判断题', stem: 'j' } });
+	assert.deepEqual(noOptions.choices.map((c) => c.value), ['对', '错']);
+});
+
+test('buildTutorSessionView：hintLevel 取整夹在 0~4，canHint 随级别与完成态变化', () => {
+	const q = { stem: '题' };
+	const v0 = buildTutorSessionView({ question: q });
+	assert.equal(v0.hintLevel, 0);
+	assert.equal(v0.canHint, true);
+	assert.equal(buildTutorSessionView({ question: q, hintLevel: 2.7 }).hintLevel, 2);
+	assert.equal(buildTutorSessionView({ question: q, hintLevel: 2 }).canHint, true);
+	assert.equal(buildTutorSessionView({ question: q, hintLevel: 3 }).canHint, false);
+	assert.equal(buildTutorSessionView({ question: q, hintLevel: 4 }).canHint, false);
+	assert.equal(buildTutorSessionView({ question: q, hintLevel: 9 }).hintLevel, 4);
+	assert.equal(buildTutorSessionView({ question: q, hintLevel: -1 }).hintLevel, 0);
+	assert.equal(buildTutorSessionView({ question: q, done: true }).canHint, false);
+	assert.equal(buildTutorSessionView({ question: null }).canHint, false);
+});
+
+test('buildTutorSessionView：选项超过 8 个时 hiddenOptions 报出折叠数量，options 仍保留全部', () => {
+	const options = Array.from({ length: 9 }, (_, i) => ({ letter: String.fromCharCode(65 + i), text: `选项${i}` }));
+	const v = buildTutorSessionView({ question: { qtype: '单选题', stem: '多选项', options } });
+	assert.equal(v.options.length, 9);
+	assert.equal(v.choices.length, 9);
+	assert.equal(v.hiddenOptions, 1);
+	assert.equal(TUTOR_VISIBLE_OPTIONS, 8);
+	assert.equal(buildTutorSessionView({ question: { qtype: '单选题', stem: '少', options: options.slice(0, 8) } }).hiddenOptions, 0);
+});
+
+test('buildTutorSessionView：graded 带 judgedBy/label/note，区分 bank/model/未知', () => {
+	const bank = buildTutorSessionView({
+		question: { stem: '题' },
+		graded: { correct: true, correctAnswer: 'A', source: 'bank' },
+	}).graded;
+	assert.deepEqual(bank, { correct: true, correctAnswer: 'A', judgedBy: 'bank', label: '题库标准答案', note: '' });
+	const model = buildTutorSessionView({
+		question: { stem: '题' },
+		graded: { correct: false, expected: 'B', source: 'model' },
+	}).graded;
+	assert.equal(model.judgedBy, 'model');
+	assert.equal(model.label, '模型判断 · 仅供参考');
+	assert.equal(model.note, MODEL_CAVEAT);
+	assert.equal(model.correctAnswer, 'B');
+	const unknown = buildTutorSessionView({
+		question: { stem: '题' },
+		graded: { correct: true, expected: 'A' },
+	}).graded;
+	assert.equal(unknown.judgedBy, '');
+	assert.equal(unknown.label, '');
+	assert.equal(unknown.note, '');
+});

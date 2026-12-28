@@ -6,7 +6,7 @@ import { describeSource, nextAction, isBatchOrigin, emptyHint, ORIGINS } from '.
 const q3 = (cursor) => ({ list: [1, 2, 3], cursor });
 
 test('isBatchOrigin：文件 / 图片 / 粘贴是整批，网页 / 桌面 / 题库不是；未知按实时处理', () => {
-	for (const o of ['file', 'image', 'paste']) assert.equal(isBatchOrigin(o), true, o);
+	for (const o of ['file', 'image', 'paste', 'mistake']) assert.equal(isBatchOrigin(o), true, o);
 	for (const o of ['web', 'desktop', 'bank', undefined, 'x']) assert.equal(isBatchOrigin(o), false, String(o));
 });
 
@@ -48,6 +48,13 @@ test('nextAction：题库里匹配到的读屏题（matchedRead）按来源走�
 	assert.equal(nextAction({ origin: 'image', bankId: 'b1', matchedRead: true }, null).tail.kind, 'done');
 });
 
+test('ORIGINS：错题本来源标签为「错题本」且属于整批；无 bankId 走 done', () => {
+	assert.equal(ORIGINS.mistake.label, '错题本');
+	assert.equal(isBatchOrigin('mistake'), true);
+	assert.equal(nextAction({ origin: 'mistake', bankId: null }, null).tail.kind, 'done');
+	assert.equal(describeSource({ origin: 'mistake' }, null).label, '错题本');
+});
+
 // ---- 前端内联版本与模块版本的一致性（前端是单文件注入，不能 import，只能这样防两份漂移）----
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -64,7 +71,7 @@ function loadFrontendView() {
 
 test('前端内联实现与 tutor-view.js 对同样的输入给出同样的结果（防两份漂移）', () => {
 	const fe = loadFrontendView();
-	const origins = ['web', 'desktop', 'file', 'image', 'paste', 'bank', undefined, 'unknown'];
+	const origins = ['web', 'desktop', 'file', 'image', 'paste', 'bank', 'mistake', undefined, 'unknown'];
 	const queues = [null, { list: [1], cursor: 0 }, q3(0), q3(1), q3(2)];
 	const extras = [{}, { bankId: 'b1' }, { bankId: 'b1', matchedRead: true }, { fileName: 'q.docx' }];
 	let n = 0;
